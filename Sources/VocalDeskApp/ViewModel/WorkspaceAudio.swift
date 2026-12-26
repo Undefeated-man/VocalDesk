@@ -35,8 +35,7 @@ extension WorkspaceViewModel {
         devices = graph?.deviceSelection
         switch event {
         case .playbackFailed(let error):
-            if take?.provider != nil { finishTake(interrupted: true) }
-            else if take == nil { stop() }
+            if take == nil && !capture.isRecording { stop() }
             report(error)
         case .recordingInterrupted(let url, let error):
             guard take?.url == url else { return }
@@ -56,7 +55,7 @@ extension WorkspaceViewModel {
         playhead = state == nil ? max(0, graph.playheadFrame) : (take?.start ?? 0)
         var values: [UUID: StereoPeak] = [:]
         for track in project.tracks {
-            if let take, track.id == take.trackID, take.provider == nil {
+            if let take, track.id == take.trackID {
                 values[track.id] = graph.inputPeak
             } else {
                 values[track.id] = graph.peak(for: track.id)
@@ -99,6 +98,7 @@ extension WorkspaceViewModel {
     }
 
     func stop() {
+        if capture.isRecording { finishCapture(); return }
         if take != nil { finishTake(); return }
         graph?.stop()
         playhead = 0
@@ -114,38 +114,29 @@ extension WorkspaceViewModel {
         }
     }
 
-    func record(on trackID: UUID? = nil, provider: (any CaptureSourceProvider)? = nil) {
+    func record(on trackID: UUID? = nil) {
         if take != nil { stop(); return }
         guard canEdit, let target = trackID ?? armedTrack?.id, let track = track(target) else { return }
         busy = "正在准备录音"
         Task {
-            if provider == nil {
-                do { try await MicrophoneAccess.request() }
-                catch { busy = nil; report(error); return }
-            }
+            do { try await MicrophoneAccess.request() }
+            catch { busy = nil; report(error); return }
             busy = nil
             let url = scratch.appendingPathComponent("\(UUID()).caf")
             do {
                 let controller = try playbackGraph()
                 try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
                 let start = playhead
-                if let provider {
-                    try controller.seek(to: start)
-                    try provider.startRecording(to: url)
-                    do { try controller.play(withCountIn: false) }
-                    catch { try? provider.stopRecording(); throw error }
-                } else {
-                    try controller.startRecording(to: url, at: start)
-                }
+                try controller.startRecording(to: url, at: start)
                 devices = controller.deviceSelection
-                let delay = provider?.baselineLatencyFrames ?? calibratedDelay(for: controller)
+                let delay = calibratedDelay(for: controller)
                 let compensation = track.clips.isEmpty && track.latencyOffsetMs == 0
                     ? max(-200, -Double(delay) * 1000 / Project.renderSampleRate) : track.latencyOffsetMs
                 edit { project in
                     for i in project.tracks.indices { project.tracks[i].isArmed = project.tracks[i].id == target }
                 }
                 select(target)
-                take = Take(trackID: target, start: start, url: url, compensation: compensation, provider: provider)
+                take = Take(trackID: target, start: start, url: url, compensation: compensation)
                 playing = true
                 message = nil
                 updateTransport()
@@ -169,8 +160,7 @@ extension WorkspaceViewModel {
         take = nil
         var issue = failure
         do {
-            if let provider = active.provider { try provider.stopRecording() }
-            else if !interrupted { try graph?.stopRecording() }
+            if !interrupted { try graph?.stopRecording() }
         } catch { issue = error }
         graph?.stop()
         clearTransport()

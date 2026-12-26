@@ -1,20 +1,45 @@
 #!/bin/bash
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
-usage() { printf 'Usage: %s [--release|--debug]\n' "$0"; }
-if [[ $# -gt 1 ]]; then usage >&2; exit 2; fi
-case "${1:---release}" in
-    --release) configuration=release ;;
-    --debug) configuration=debug ;;
-    --help|-h) usage; exit 0 ;;
-    *) usage >&2; exit 2 ;;
-esac
+usage() { printf 'Usage: %s [--release|--debug] [--private] [--out PATH.app]\n' "$0"; }
+configuration=release
+private=0
+target=""
+while (( $# )); do
+    case "$1" in
+        --release|--debug) configuration="${1#--}" ;;
+        --private) private=1 ;;
+        --out)
+            if [[ $# -lt 2 || "$2" != *.app || "$2" == -* ]]; then usage >&2; exit 2; fi
+            target="$2"
+            if [[ "$target" != /* ]]; then target="$PWD/$target"; fi
+            shift ;;
+        --help|-h) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift
+done
 
-args=(-c "$configuration")
+cd "$(dirname "$0")/.."
+# A release must stay public even in a shell used for local development.
+if [[ "$private" == 1 ]]; then
+    export VOCALDESK_PRIVATE=1
+    scratch=.build-private
+    target="${target:-$PWD/dist/VocalDesk-Local.app}"
+else
+    unset VOCALDESK_PRIVATE
+    scratch=.build
+    target="${target:-$PWD/dist/VocalDesk.app}"
+fi
+if [[ -L "$target" ]] || { [[ -e "$target" ]] &&
+    [[ "$(plutil -extract CFBundleIdentifier raw -o - "$target/Contents/Info.plist" 2>/dev/null || true)" != com.vocaldesk.app ]]; }; then
+    printf 'Refusing to replace an unrelated destination: %s\n' "$target" >&2
+    exit 1
+fi
+args=(-c "$configuration" --scratch-path "$scratch")
 if [[ -n "${CODEX_SANDBOX:-}" ]]; then
-    export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$PWD/.build/clang-cache}"
-    export SWIFTPM_MODULECACHE_OVERRIDE="${SWIFTPM_MODULECACHE_OVERRIDE:-$PWD/.build/swift-cache}"
+    export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$PWD/$scratch/clang-cache}"
+    export SWIFTPM_MODULECACHE_OVERRIDE="${SWIFTPM_MODULECACHE_OVERRIDE:-$PWD/$scratch/swift-cache}"
     args+=(--disable-sandbox --manifest-cache local)
     # dsymutil cannot create a symbol bundle inside the restricted build host.
     if [[ "$configuration" == release ]]; then args+=(-debug-info-format none); fi
@@ -22,8 +47,9 @@ fi
 swift build "${args[@]}" --product VocalDeskApp
 bin="$(swift build "${args[@]}" --show-bin-path)"
 
-mkdir -p dist
-stage="$(mktemp -d "$PWD/dist/.VocalDesk.XXXXXX")"
+parent="$(dirname "$target")"
+mkdir -p "$parent"
+stage="$(mktemp -d "$parent/.VocalDesk.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 app="$stage/VocalDesk.app"
 contents="$app/Contents"
@@ -49,8 +75,8 @@ cat > "$contents/Info.plist" <<'PLIST'
     <key>CFBundleIconFile</key><string>AppIcon.icns</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.3.0</string>
-    <key>CFBundleVersion</key><string>3</string>
+    <key>CFBundleShortVersionString</key><string>0.4.0</string>
+    <key>CFBundleVersion</key><string>4</string>
     <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
@@ -81,6 +107,9 @@ cat > "$contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+if [[ "$private" == 1 ]]; then
+    plutil -insert NSAudioCaptureUsageDescription -string "VocalDesk 需要录制所选音源的声音，用于制作伴奏轨。" "$contents/Info.plist"
+fi
 plutil -lint "$contents/Info.plist"
 
 identity="${VOCALDESK_CODESIGN_ID:-}"
@@ -94,11 +123,15 @@ fi
 codesign --force --sign "$identity" "$app"
 codesign --verify --strict "$app"
 
-# Replace the last good build only after the new one passes verification.
-target="$PWD/dist/VocalDesk.app"
-if [[ -e "$target" || -L "$target" ]]; then mv "$target" "$stage/previous.app"; fi
-if ! mv "$app" "$target"; then
-    if [[ -e "$stage/previous.app" ]]; then mv "$stage/previous.app" "$target"; fi
-    exit 1
-fi
+# Stage on the destination volume. RENAME_SWAP exchanges two complete bundles
+# atomically. The EXIT trap then removes the old bundle at the staging path.
+swift - "$app" "$target" <<'SWIFT'
+import Darwin
+let source = CommandLine.arguments[1], destination = CommandLine.arguments[2]
+let flags = access(destination, F_OK) == 0 ? RENAME_SWAP : RENAME_EXCL
+if renamex_np(source, destination, UInt32(flags)) != 0 {
+    perror("Replacing VocalDesk.app")
+    exit(1)
+}
+SWIFT
 printf 'Built %s (%s)\n' "$target" "$configuration"

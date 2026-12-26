@@ -172,16 +172,6 @@ final class NoiseGateDSP {
     }
 }
 
-extension AVAudioEngine {
-    func connectProject(_ source: AVAudioNode, to destination: AVAudioNode) throws {
-        if #available(macOS 27, *) {
-            try connectNode(source, to: destination, format: ProjectPCM.format)
-        } else {
-            connect(source, to: destination, format: ProjectPCM.format)
-        }
-    }
-}
-
 /// One fixed topology per track, including dry tracks. The source runs the gate before
 /// these nodes. The only split is AFTER dynamics, so both paths pull the same frames.
 final class VocalFXChain {
@@ -204,11 +194,7 @@ final class VocalFXChain {
         try engine.connectProject(source, to: eq)
         try engine.connectProject(eq, to: compressor)
         let paths = [AVAudioConnectionPoint(node: dry, bus: 0), AVAudioConnectionPoint(node: delay, bus: 0)]
-        if #available(macOS 27, *) {
-            try engine.connectNode(compressor, to: paths, fromBus: 0, format: ProjectPCM.format)
-        } else {
-            engine.connect(compressor, to: paths, fromBus: 0, format: ProjectPCM.format)
-        }
+        try engine.connectProject(compressor, to: paths)
         try engine.connectProject(dry, to: output)
         try engine.connectProject(delay, to: reverb)
         try engine.connectProject(reverb, to: brightness)

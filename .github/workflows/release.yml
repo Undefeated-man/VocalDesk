@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    env:
+      ARCHIVE: VocalDesk-${{ github.ref_name }}-macos-arm64.zip
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build Release
+        run: ./scripts/build-app.sh --release
+      - name: Audit bundle
+        run: |
+          ./scripts/verify-clean.sh dist/VocalDesk.app
+          codesign --verify --deep --strict dist/VocalDesk.app
+          lipo -verify_arch arm64 dist/VocalDesk.app/Contents/MacOS/VocalDeskApp
+      - name: Archive and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive="${ARCHIVE//\//-}"
+          ditto -c -k --keepParent dist/VocalDesk.app "$archive"
+          tag="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            version="$(plutil -extract CFBundleShortVersionString raw dist/VocalDesk.app/Contents/Info.plist)"
+            tag="v${version}-manual.${GITHUB_RUN_ID}"
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$archive" --clobber
+          else
+            gh release create "$tag" "$archive" --target "$GITHUB_SHA" --generate-notes
+          fi

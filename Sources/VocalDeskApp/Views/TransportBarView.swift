@@ -32,7 +32,7 @@ struct TransportBarView: View {
                     .disabled(!model.canMerge)
             }
             Spacer(minLength: 0)
-            if !model.captureProviders.isEmpty { captureMenu }
+            if !model.captureProviders.isEmpty { CaptureButton(model: model) }
             Button(action: model.exportMix) {
                 HStack(spacing: 0) {
                     Image(systemName: "square.and.arrow.up").padding(5)
@@ -70,7 +70,7 @@ struct TransportBarView: View {
                        model.playing ? "暂停" : "播放", action: model.togglePlayback)
                 .disabled(!model.canEdit)
             ToolButton("stop.fill", "停止并返回起点", action: model.stop)
-                .disabled(!model.playing && model.playhead == 0)
+                .disabled(!model.capture.isRecording && !model.playing && model.playhead == 0)
             Button { model.record() } label: {
                 HStack(spacing: 0) {
                     Image(systemName: recording ? "stop.fill" : "circle.fill").padding(5)
@@ -129,17 +129,5 @@ struct TransportBarView: View {
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(Studio.ink)
         }
         .disabled(!model.canEdit)
-    }
-
-    private var captureMenu: some View {
-        Menu {
-            ForEach(model.captureProviders.indices, id: \.self) { i in
-                Button("音源 \(i + 1)") { model.record(provider: model.captureProviders[i]) }
-            }
-        } label: {
-            Image(systemName: "waveform.badge.plus").padding(5)
-        }
-        .menuStyle(.borderlessButton).fixedSize()
-        .disabled(!model.canEdit || model.armedTrack == nil).help("选择录音来源")
     }
 }

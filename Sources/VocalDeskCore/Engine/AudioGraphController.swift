@@ -28,14 +28,8 @@ final class PeakMeter: Sendable {
     func reset() { pair.store(0, ordering: .relaxed) }
 
     func install(on node: AVAudioNode) throws {
-        if #available(macOS 27, *) {
-            try node.installAudioTap(onBus: 0, bufferSize: 1024, format: nil) { [self] buffer, _ in
-                buffer.withUnsafeAudioBufferList { update($0, frames: buffer.frameLength) }
-            }
-        } else {
-            node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [self] buffer, _ in
-                update(buffer.audioBufferList, frames: Int(buffer.frameLength))
-            }
+        try node.installProjectTap(format: nil) { [self] input, frames, _ in
+            update(input, frames: frames)
         }
     }
 

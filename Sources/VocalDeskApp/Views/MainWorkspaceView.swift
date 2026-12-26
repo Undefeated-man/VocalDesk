@@ -36,7 +36,8 @@ struct MainWorkspaceView: View {
         .frame(minWidth: 1110, minHeight: 650)
         .background(Studio.backdrop)
         .font(Studio.body).foregroundStyle(Studio.ink).tint(Studio.blue)
-        .blur(radius: model.calibrationID == nil ? 0 : 26)
+        .blur(radius: model.calibrationID != nil || model.capture.isPresented ? 26 : 0)
+        .animation(reduced ? nil : .easeOut(duration: 0.2), value: model.capture.isPresented)
         .animation(reduced ? nil : .easeOut(duration: 0.2), value: model.calibrationID != nil)
         .sheet(isPresented: Binding(get: { model.calibrationID != nil }, set: { if !$0 { model.calibrationID = nil } })) {
             CalibrationSheet(model: model).preferredColorScheme(appearance.scheme)
@@ -48,6 +49,12 @@ struct MainWorkspaceView: View {
             while !Task.isCancelled {
                 model.refreshDevices()
                 try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        .task(id: model.capture.isRecording) {
+            while model.capture.isRecording && !Task.isCancelled {
+                model.updateCapture()
+                try? await Task.sleep(for: .milliseconds(40))
             }
         }
         .task(id: model.playing) {
@@ -109,6 +116,9 @@ struct MainWorkspaceView: View {
             if let busy = model.busy {
                 ProgressView().controlSize(.small)
                 Text(busy)
+            } else if let active = model.capture.active {
+                Image(systemName: "waveform").foregroundStyle(Studio.record).padding(4)
+                Text("正在录制  \(active.option.target.displayName)")
             } else if let active = model.take {
                 Image(systemName: "mic.fill").foregroundStyle(Studio.record).padding(4)
                 Text("正在录制  \(model.track(active.trackID)?.name ?? "")")

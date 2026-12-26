@@ -34,17 +34,18 @@ final class WorkspaceViewModel {
     var peaks: [UUID: StereoPeak] = [:]
     var countdown: CountInState?
     var take: Take?
-    var captureProviders: [any CaptureSourceProvider] = []
+    let captureProviders: [any CaptureSourceProvider]
+    let capture = CaptureSession()
 
     struct Take {
         let trackID: UUID
         let start: Int64
         let url: URL
         let compensation: Double
-        let provider: (any CaptureSourceProvider)?
     }
 
-    init() {
+    init(captureProviders: [any CaptureSourceProvider] = []) {
+        self.captureProviders = captureProviders
         let initial = Project.makeDefaultVocalStudio()
         project = initial
         savedProject = initial
@@ -53,7 +54,7 @@ final class WorkspaceViewModel {
     }
 
     var isDirty: Bool { project != savedProject }
-    var canEdit: Bool { busy == nil && take == nil && calibrationID == nil }
+    var canEdit: Bool { busy == nil && take == nil && !capture.isRecording && calibrationID == nil }
     var canUndo: Bool { canEdit && history.canUndo }
     var canRedo: Bool { canEdit && history.canRedo }
     var documentName: String { documentURL?.deletingPathExtension().lastPathComponent ?? "未命名工程" }

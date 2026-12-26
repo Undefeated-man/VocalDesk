@@ -1,6 +1,6 @@
-# VocalDesk P3
+# VocalDesk
 
-macOS 15 及以上的多轨录音工作台，使用 SwiftUI、AppKit 和 VocalDeskCore。开发环境为 Swift 6.4.4 Command Line Tools。
+macOS 15 及以上的多轨录音工作台，使用 SwiftUI、AppKit 和 VocalDeskCore。构建需要 Swift 6 和 macOS 15 或更新版本的 SDK。
 
 ## 构建和使用
 
@@ -9,7 +9,7 @@ macOS 15 及以上的多轨录音工作台，使用 SwiftUI、AppKit 和 VocalDe
 open dist/VocalDesk.app
 ```
 
-默认生成 Release 包，也可传入 `--debug`。脚本优先使用 `VOCALDESK_CODESIGN_ID` 指定的身份，其次查找钥匙串中的 `VocalDesk Local Dev`，最后使用临时签名。请从应用包启动录音，麦克风权限说明和工程文件关联都在包内。
+默认生成 Release 包，使用 `--debug` 可构建调试版，使用 `--out 路径.app` 可指定输出位置。脚本优先使用 `VOCALDESK_CODESIGN_ID` 指定的身份，其次查找钥匙串中的 `VocalDesk Local Dev`，最后使用临时签名。请从应用包启动录音，麦克风权限说明和工程文件关联都在包内。
 
 新工程默认选中“伴奏”方便导入，“人声 1”已准备录音。将文件拖到时间线可指定落点，拖到轨道标题则从播放头插入。点击顶栏“录制”或轨道上的录音按钮开始录音，停止后返回本次录音起点。预备拍只用于录音。
 
@@ -40,9 +40,13 @@ open dist/VocalDesk.app
 ```sh
 swift test
 swift run VocalDeskAuditCLI
+./scripts/build-app.sh --release
+./scripts/verify-clean.sh dist/VocalDesk.app
 ```
 
-审计从 44.1 kHz 单声道正弦波和 48 kHz 立体声脉冲生成 WAV，核对缓存、采样对齐和交叉淡化。最后把 AVAudioEngine 离线导出的 Float32 WAV 读回来，与按 257 帧分块计算的参考混音逐样本相减。只有双声道残差 RMS 低于 −90 dBFS 且其余检查全部通过，进程才返回 0。
+发布前，`verify-clean.sh` 会检查应用包的符号、字符串和权限说明。推送 `v*` 标签后，GitHub Actions 会构建并检查应用，再将 Apple 芯片版 ZIP 发布到 GitHub Releases。
+
+音频审计从 44.1 kHz 单声道正弦波和 48 kHz 立体声脉冲生成 WAV，核对缓存、采样对齐和交叉淡化。最后把 AVAudioEngine 离线导出的 Float32 WAV 读回来，与按 257 帧分块计算的参考混音逐样本相减。只有双声道残差 RMS 低于 −90 dBFS 且其余检查全部通过，进程才返回 0。
 
 ## 接入音频核心
 
