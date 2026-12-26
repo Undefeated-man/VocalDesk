@@ -87,7 +87,7 @@ struct TimelineCanvasView: View {
         }
         .fontWeight(.medium).disabled(!model.canEdit)
         .padding(.horizontal, 14).frame(height: Studio.rulerHeight)
-        .background(Studio.mist).overlay(alignment: .bottom) { Hairline() }
+        .background(Studio.mist.opacity(0.28)).overlay(alignment: .bottom) { Hairline() }
     }
 
     private func headers(height: CGFloat) -> some View {
@@ -110,7 +110,7 @@ struct TimelineCanvasView: View {
         let painter = painter
         return Canvas { context, size in painter.ruler(&context, size: size) }
             .frame(height: Studio.rulerHeight)
-            .background(Studio.mist)
+            .background(Studio.mist.opacity(0.28))
             .overlay(alignment: .bottom) { Hairline() }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
@@ -174,7 +174,7 @@ struct TimelineCanvasView: View {
                 }
             }
         }
-        .background(Studio.canvas)
+        .background(Studio.canvas.opacity(0.18))
     }
 
     private func track(at y: CGFloat) -> Track? {

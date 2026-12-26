@@ -90,8 +90,27 @@ struct Hairline: View {
 private struct StudioCard: ViewModifier {
     @Environment(\.displayScale) private var scale
     @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorScheme) private var colorScheme
     func body(content: Content) -> some View {
-        content.background(Studio.surface.opacity(opaque ? 1 : 0.91))
+        let tintOpacity = opaque ? 1.0 : (colorScheme == .dark ? 0.62 : 0.72)
+        content
+            .background {
+                if opaque {
+                    Studio.surface
+                } else {
+                    ZStack {
+                        Studio.surface.opacity(tintOpacity)
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(colorScheme == .dark ? 0.06 : 0.38),
+                                Color.white.opacity(0.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                }
+            }
             .clipShape(Studio.panel)
             .overlay { Studio.panel.strokeBorder(Studio.edge, lineWidth: 1 / scale).allowsHitTesting(false) }
     }
