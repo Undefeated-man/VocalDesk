@@ -4,8 +4,11 @@ import PackageDescription
 
 var targets: [Target] = [
     .target(name: "VocalDeskCore", swiftSettings: [.swiftLanguageMode(.v5)]),
+    .executableTarget(name: "VocalDeskApp", dependencies: ["VocalDeskCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
     .executableTarget(name: "VocalDeskAuditCLI", dependencies: ["VocalDeskCore"]),
     .testTarget(name: "VocalDeskCoreTests", dependencies: ["VocalDeskCore"]),
+    .testTarget(name: "VocalDeskAppTests", dependencies: ["VocalDeskApp", "VocalDeskCore"],
+                swiftSettings: [.swiftLanguageMode(.v5)]),
 ]
 
 // Enable this when the private sources are added. Public builds never depend on them.
@@ -18,6 +21,7 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [
         .library(name: "VocalDeskCore", targets: ["VocalDeskCore"]),
+        .executable(name: "VocalDeskApp", targets: ["VocalDeskApp"]),
         .executable(name: "VocalDeskAuditCLI", targets: ["VocalDeskAuditCLI"]),
     ],
     targets: targets

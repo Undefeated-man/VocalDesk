@@ -64,6 +64,8 @@ import Testing
         #expect(clock.inputPrefix(hostTime: host, frames: 960, sampleRate: 44_100) == 441)
         sink.receive(block.audioBufferList, frames: 960, hostTime: host)
         try sink.finish()
+        #expect(sink.meter.value.left == 959.0 / 1024)
+        #expect(sink.meter.value.right == 959.0 / 1024)
         let take = try AudioImporter().readCache(at: url)
         #expect(take.frameCount == 480)
         #expect(take.left.first == 480.0 / 1024 && take.right.last == -959.0 / 1024)

@@ -225,6 +225,7 @@ public final class AudioGraphController {
 
     public var isPlaying: Bool { graph.engine.isRunning }
     public var isRecording: Bool { recorder.isRecording }
+    public var inputPeak: StereoPeak { recorder.inputPeak }
     public var baselineLatencyFrames: Int64 { recorder.baselineLatencyFrames }
     public var playheadFrame: Int64 { graph.frame }
     public var snapshot: RenderSnapshot { graph.renderer.snapshot }

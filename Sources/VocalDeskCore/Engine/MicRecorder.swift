@@ -11,6 +11,7 @@ public final class MicRecorder: CaptureSourceProvider {
     public private(set) var baselineLatencyFrames: Int64 = 0
     public private(set) var deviceSelection: DeviceSelection?
     public var isRecording: Bool { recording != nil }
+    public var inputPeak: StereoPeak { recording?.sink.meter.value ?? .silence }
     public var compensationMs: Double { -Double(baselineLatencyFrames) * 1000 / Project.renderSampleRate }
 
     public init() {}
@@ -93,6 +94,7 @@ public final class MicRecorder: CaptureSourceProvider {
 /// Bounded single-producer/single-consumer queue. The tap only copies into
 /// preallocated slots. Conversion, file I/O and error propagation stay off it.
 final class RecordingSink: @unchecked Sendable {
+    let meter = PeakMeter()
     private let slots: [AVAudioPCMBuffer]
     private let head = Atomic<Int>(0)
     private let tail = Atomic<Int>(0)
@@ -155,7 +157,10 @@ final class RecordingSink: @unchecked Sendable {
         let end = head.load(ordering: .acquiring)
         do {
             while index < end {
-                try writer.write(slots[index % slots.count])
+                let block = slots[index % slots.count]
+                // Meter on the writer queue, keeping the tap copy-only.
+                meter.update(block.audioBufferList, frames: Int(block.frameLength))
+                try writer.write(block)
                 index += 1
                 tail.store(index, ordering: .releasing)
             }
