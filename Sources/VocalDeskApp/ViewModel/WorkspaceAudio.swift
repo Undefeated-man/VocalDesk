@@ -63,9 +63,9 @@ extension WorkspaceViewModel {
             }
         }
         if peaks != values { peaks = values }
-        if take == nil, graph.snapshot.endFrame > 0, playhead >= graph.snapshot.endFrame,
-           !project.isMetronomeEnabled {
-            stop()
+        if take == nil, !project.isMetronomeEnabled {
+            let plan = graph.snapshot
+            if plan.endFrame > 0, playhead - plan.endFrame >= plan.reverbTailFrames { stop() }
         }
     }
 

@@ -97,6 +97,18 @@ public struct Track: Identifiable, Codable, Equatable, Sendable {
         self.fxState = fxState
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            id: c.decode(UUID.self, forKey: .id), name: c.decode(String.self, forKey: .name),
+            role: c.decode(Role.self, forKey: .role), clips: c.decode([Clip].self, forKey: .clips),
+            volume: c.decode(Float.self, forKey: .volume), pan: c.decode(Float.self, forKey: .pan),
+            isMuted: c.decode(Bool.self, forKey: .isMuted), isSolo: c.decode(Bool.self, forKey: .isSolo),
+            latencyOffsetMs: c.decode(Double.self, forKey: .latencyOffsetMs),
+            isArmed: c.decode(Bool.self, forKey: .isArmed),
+            fxState: c.decodeIfPresent(VocalFXState.self, forKey: .fxState) ?? .init())
+    }
+
     /// The sole rounding step when moving from milliseconds to project frames.
     public var latencyOffsetFrames: Int64 {
         Int64(exactly: (latencyOffsetMs * (Project.renderSampleRate / 1_000)).rounded()) ?? 0
@@ -152,55 +164,222 @@ public struct AudioSourceAsset: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-public struct VocalFXState: Codable, Equatable, Sendable {
-    public struct EQBand: Codable, Equatable, Sendable {
-        public var frequencyHz: Float
-        public var gainDB: Float
-        public var q: Float
+public enum VocalFXPresetID: String, Codable, Sendable {
+    case dry, ktv, studio, bathroom, custom
+}
 
-        public init(frequencyHz: Float, gainDB: Float, q: Float = 1) {
-            self.frequencyHz = frequencyHz
-            self.gainDB = gainDB
-            self.q = q
+public enum EQFilterType: String, CaseIterable, Codable, Sendable {
+    case highPass, lowShelf, parametric, highShelf
+}
+
+private extension Float {
+    func limited(to range: ClosedRange<Float>) -> Float {
+        min(range.upperBound, max(range.lowerBound, self))
+    }
+}
+
+public struct NoiseGateSettings: Codable, Equatable, Sendable {
+    public var isEnabled: Bool
+    public var thresholdDb: Float { didSet { thresholdDb = thresholdDb.limited(to: -70...0) } }
+    public var attackMs: Float { didSet { attackMs = attackMs.limited(to: 0.1...100) } }
+    public var releaseMs: Float { didSet { releaseMs = releaseMs.limited(to: 5...2_000) } }
+    /// Positive attenuation in dB when closed.
+    public var reductionDb: Float { didSet { reductionDb = reductionDb.limited(to: 0...90) } }
+
+    public init(isEnabled: Bool = false, thresholdDb: Float = -50, attackMs: Float = 2,
+                releaseMs: Float = 120, reductionDb: Float = 36) {
+        self.isEnabled = isEnabled
+        self.thresholdDb = thresholdDb.limited(to: -70...0)
+        self.attackMs = attackMs.limited(to: 0.1...100)
+        self.releaseMs = releaseMs.limited(to: 5...2_000)
+        self.reductionDb = reductionDb.limited(to: 0...90)
+    }
+
+    private enum Legacy: CodingKey { case thresholdDB }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let old = try decoder.container(keyedBy: Legacy.self)
+        try self.init(
+            isEnabled: c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false,
+            thresholdDb: c.decodeIfPresent(Float.self, forKey: .thresholdDb)
+                ?? old.decodeIfPresent(Float.self, forKey: .thresholdDB) ?? -50,
+            attackMs: c.decodeIfPresent(Float.self, forKey: .attackMs) ?? 2,
+            releaseMs: c.decodeIfPresent(Float.self, forKey: .releaseMs) ?? 120,
+            reductionDb: c.decodeIfPresent(Float.self, forKey: .reductionDb) ?? 36)
+    }
+}
+
+public struct EQBandSettings: Codable, Equatable, Sendable {
+    public var frequency: Float { didSet { frequency = frequency.limited(to: 20...20_000) } }
+    public var gainDb: Float { didSet { gainDb = gainDb.limited(to: -12...12) } }
+    public var q: Float { didSet { q = q.limited(to: 0.3...8) } }
+    public var isEnabled: Bool
+    public var filterType: EQFilterType
+
+    public init(frequency: Float, gainDb: Float = 0, q: Float = 1, isEnabled: Bool = true,
+                filterType: EQFilterType = .parametric) {
+        self.frequency = frequency.limited(to: 20...20_000)
+        self.gainDb = gainDb.limited(to: -12...12)
+        self.q = q.limited(to: 0.3...8)
+        self.isEnabled = isEnabled
+        self.filterType = filterType
+    }
+
+    private enum Legacy: CodingKey { case frequencyHz, gainDB }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let old = try decoder.container(keyedBy: Legacy.self)
+        try self.init(
+            frequency: c.decodeIfPresent(Float.self, forKey: .frequency)
+                ?? old.decodeIfPresent(Float.self, forKey: .frequencyHz) ?? 1_000,
+            gainDb: c.decodeIfPresent(Float.self, forKey: .gainDb)
+                ?? old.decodeIfPresent(Float.self, forKey: .gainDB) ?? 0,
+            q: c.decodeIfPresent(Float.self, forKey: .q) ?? 1,
+            isEnabled: c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true,
+            filterType: c.decodeIfPresent(EQFilterType.self, forKey: .filterType) ?? .parametric)
+    }
+}
+
+public struct CompressorSettings: Codable, Equatable, Sendable {
+    public var isEnabled: Bool
+    public var thresholdDb: Float { didSet { thresholdDb = thresholdDb.limited(to: -40...0) } }
+    public var headRoomDb: Float { didSet { headRoomDb = headRoomDb.limited(to: 0.1...40) } }
+    public var attackSec: Float { didSet { attackSec = attackSec.limited(to: 0.0001...0.2) } }
+    public var releaseSec: Float { didSet { releaseSec = releaseSec.limited(to: 0.01...3) } }
+    public var makeupGainDb: Float { didSet { makeupGainDb = makeupGainDb.limited(to: -6...18) } }
+
+    public init(isEnabled: Bool = false, thresholdDb: Float = -18, headRoomDb: Float = 6,
+                attackSec: Float = 0.01, releaseSec: Float = 0.1, makeupGainDb: Float = 0) {
+        self.isEnabled = isEnabled
+        self.thresholdDb = thresholdDb.limited(to: -40...0)
+        self.headRoomDb = headRoomDb.limited(to: 0.1...40)
+        self.attackSec = attackSec.limited(to: 0.0001...0.2)
+        self.releaseSec = releaseSec.limited(to: 0.01...3)
+        self.makeupGainDb = makeupGainDb.limited(to: -6...18)
+    }
+
+    private enum Legacy: CodingKey { case thresholdDB, ratio, attackMs, releaseMs }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let old = try decoder.container(keyedBy: Legacy.self)
+        let threshold = try c.decodeIfPresent(Float.self, forKey: .thresholdDb)
+            ?? old.decodeIfPresent(Float.self, forKey: .thresholdDB) ?? -18
+        // Apple's compressor has no fixed ratio. Match the old nominal excursion at 0 dBFS.
+        let legacyRoom = try old.decodeIfPresent(Float.self, forKey: .ratio).map { -threshold / max(1, $0) }
+        try self.init(
+            isEnabled: c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false,
+            thresholdDb: threshold,
+            headRoomDb: c.decodeIfPresent(Float.self, forKey: .headRoomDb) ?? legacyRoom ?? 6,
+            attackSec: c.decodeIfPresent(Float.self, forKey: .attackSec)
+                ?? (old.decodeIfPresent(Float.self, forKey: .attackMs) ?? 10) / 1_000,
+            releaseSec: c.decodeIfPresent(Float.self, forKey: .releaseSec)
+                ?? (old.decodeIfPresent(Float.self, forKey: .releaseMs) ?? 100) / 1_000,
+            makeupGainDb: c.decodeIfPresent(Float.self, forKey: .makeupGainDb) ?? 0)
+    }
+}
+
+public struct ReverbSettings: Codable, Equatable, Sendable {
+    public var isEnabled: Bool
+    public var wetDryMix: Float { didSet { wetDryMix = wetDryMix.limited(to: 0...100) } }
+    public var spaceSize: Float { didSet { spaceSize = spaceSize.limited(to: 0...100) } }
+    public var preDelayMs: Float { didSet { preDelayMs = preDelayMs.limited(to: 0...80) } }
+    public var brightness: Float { didSet { brightness = brightness.limited(to: 0...100) } }
+    public var isAudible: Bool { isEnabled && wetDryMix > 0 }
+
+    public init(isEnabled: Bool = false, wetDryMix: Float = 0, spaceSize: Float = 0,
+                preDelayMs: Float = 0, brightness: Float = 50) {
+        self.isEnabled = isEnabled
+        self.wetDryMix = wetDryMix.limited(to: 0...100)
+        self.spaceSize = spaceSize.limited(to: 0...100)
+        self.preDelayMs = preDelayMs.limited(to: 0...80)
+        self.brightness = brightness.limited(to: 0...100)
+    }
+
+    /// P0–P2 used a normalized mix with a fixed medium hall.
+    public init(mix: Float) {
+        self.init(isEnabled: mix > 0, wetDryMix: mix * 100, spaceSize: mix > 0 ? 50 : 0)
+    }
+
+    private enum Legacy: CodingKey { case mix }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let old = try decoder.container(keyedBy: Legacy.self)
+        let mix = try old.decodeIfPresent(Float.self, forKey: .mix) ?? 0
+        let wet = try c.decodeIfPresent(Float.self, forKey: .wetDryMix) ?? mix * 100
+        try self.init(
+            isEnabled: c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? (wet > 0),
+            wetDryMix: wet, spaceSize: c.decodeIfPresent(Float.self, forKey: .spaceSize) ?? (mix > 0 ? 50 : 0),
+            preDelayMs: c.decodeIfPresent(Float.self, forKey: .preDelayMs) ?? 0,
+            brightness: c.decodeIfPresent(Float.self, forKey: .brightness) ?? 50)
+    }
+}
+
+public struct VocalFXState: Codable, Equatable, Sendable {
+    public static let flatBands: [EQBandSettings] = [
+        .init(frequency: 100, q: 0.707, isEnabled: false, filterType: .lowShelf),
+        .init(frequency: 320, isEnabled: false),
+        .init(frequency: 3_500, isEnabled: false),
+        .init(frequency: 10_000, q: 0.707, isEnabled: false, filterType: .highShelf)
+    ]
+
+    public private(set) var presetID: VocalFXPresetID
+    public private(set) var modifiedFrom: VocalFXPresetID?
+    public var gate: NoiseGateSettings { didSet { if gate != oldValue { markCustom() } } }
+    public var eqBands: [EQBandSettings] {
+        didSet {
+            if eqBands.count != 4 { eqBands = Self.fourBands(eqBands) }
+            if eqBands != oldValue { markCustom() }
         }
     }
+    public var compressor: CompressorSettings { didSet { if compressor != oldValue { markCustom() } } }
+    public var reverb: ReverbSettings { didSet { if reverb != oldValue { markCustom() } } }
 
-    public struct Compressor: Codable, Equatable, Sendable {
-        public var isEnabled = false
-        public var thresholdDB: Float = -18
-        public var ratio: Float = 3
-        public var attackMs: Float = 10
-        public var releaseMs: Float = 100
-        public init() {}
-    }
-
-    public struct Gate: Codable, Equatable, Sendable {
-        public var isEnabled = false
-        public var thresholdDB: Float = -50
-        public var releaseMs: Float = 120
-        public init() {}
-    }
-
-    public struct Reverb: Codable, Equatable, Sendable {
-        /// 0 is dry. 1 is fully wet.
-        public var mix: Float
-        public init(mix: Float = 0) { self.mix = mix }
-    }
-
-    public var eqBands: [EQBand]
-    public var compressor: Compressor
-    public var gate: Gate
-    public var reverb: Reverb
-    public var presetName: String
-
-    public init(
-        eqBands: [EQBand] = [], compressor: Compressor = .init(), gate: Gate = .init(),
-        reverb: Reverb = .init(), presetName: String = "Dry"
-    ) {
-        self.eqBands = eqBands
-        self.compressor = compressor
+    public init(gate: NoiseGateSettings = .init(), eqBands: [EQBandSettings] = flatBands,
+                compressor: CompressorSettings = .init(), reverb: ReverbSettings = .init()) {
         self.gate = gate
+        self.eqBands = Self.fourBands(eqBands)
+        self.compressor = compressor
         self.reverb = reverb
-        self.presetName = presetName
+        let dry = gate == .init() && self.eqBands == Self.flatBands && compressor == .init() && reverb == .init()
+        presetID = dry ? .dry : .custom
+    }
+
+    public init(presetID: VocalFXPresetID) {
+        self = VocalFXPreset.builtIns.first { $0.id == presetID }?.state ?? .init()
+        self.presetID = presetID
+    }
+
+    // Only catalog entries assign a built-in ID to a new set of parameters.
+    init(builtIn id: VocalFXPresetID, gate: NoiseGateSettings = .init(), eqBands: [EQBandSettings],
+         compressor: CompressorSettings, reverb: ReverbSettings) {
+        self.init(gate: gate, eqBands: eqBands, compressor: compressor, reverb: reverb)
+        presetID = id
+    }
+
+    private static func fourBands(_ bands: [EQBandSettings]) -> [EQBandSettings] {
+        if bands.count == 4 { return bands }
+        return Array(bands.prefix(4)) + flatBands.dropFirst(bands.count)
+    }
+
+    private mutating func markCustom() {
+        if presetID != .custom { modifiedFrom = presetID }
+        presetID = .custom
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decodeIfPresent(VocalFXPresetID.self, forKey: .presetID)
+        let defaults = VocalFXState(presetID: id ?? .dry)
+        try self.init(
+            gate: c.decodeIfPresent(NoiseGateSettings.self, forKey: .gate) ?? defaults.gate,
+            eqBands: c.decodeIfPresent([EQBandSettings].self, forKey: .eqBands) ?? defaults.eqBands,
+            compressor: c.decodeIfPresent(CompressorSettings.self, forKey: .compressor) ?? defaults.compressor,
+            reverb: c.decodeIfPresent(ReverbSettings.self, forKey: .reverb) ?? defaults.reverb)
+        if let id { presetID = id }
+        if presetID == .custom { modifiedFrom = try c.decodeIfPresent(VocalFXPresetID.self, forKey: .modifiedFrom) }
     }
 }

@@ -137,7 +137,7 @@ final class WorkspaceViewModel {
         do {
             if let id = mixerID, let track = track(id) {
                 try graph.updateMixer(trackID: id, isMuted: track.isMuted, isSolo: track.isSolo,
-                                      volume: track.volume, pan: track.pan)
+                                      volume: track.volume, pan: track.pan, fxState: track.fxState)
             } else {
                 try graph.replaceSnapshot(snapshot)
             }
@@ -155,6 +155,20 @@ final class WorkspaceViewModel {
                 change(&project.tracks[index])
             }
         }
+    }
+
+    func updateFX(on id: UUID, _ change: (inout VocalFXState) -> Void) {
+        updateTrack(id, mixer: true) { change(&$0.fxState) }
+    }
+
+    func applyPreset(_ preset: VocalFXPreset, on id: UUID) {
+        updateFX(on: id) { $0 = preset.state }
+    }
+
+    func restorePreset(on id: UUID) {
+        guard let fx = track(id)?.fxState else { return }
+        let base = VocalFXPreset.builtIns.first { $0.id == fx.modifiedFrom } ?? .dry
+        applyPreset(base, on: id)
     }
 
     func addTrack(_ role: Track.Role) {

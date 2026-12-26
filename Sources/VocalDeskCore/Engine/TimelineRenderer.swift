@@ -10,6 +10,15 @@ public final class RenderSnapshot: Sendable {
     fileprivate let tracks: [PreparedTrack]
     fileprivate let index: [UUID: Int]
 
+    public var reverbTailFrames: Int64 {
+        let audible = tracks.indices.contains { i in
+            let track = tracks[i]
+            return (track.leftGain != 0 || track.rightGain != 0) && (track.clips.last?.maxEnd ?? 0) > 0
+                && project.tracks[i].fxState.reverb.isAudible
+        }
+        return audible ? Int64(2 * Project.renderSampleRate) : 0
+    }
+
     public init(project: Project, sources: [UUID: StereoBuffer]) {
         self.project = project
         self.sources = sources
@@ -26,7 +35,7 @@ public final class RenderSnapshot: Sendable {
     /// crossfades, then publish the complete set of gains in one snapshot.
     public func updatingMixer(
         trackID: UUID, isMuted: Bool? = nil, isSolo: Bool? = nil,
-        volume: Float? = nil, pan: Float? = nil
+        volume: Float? = nil, pan: Float? = nil, fxState: VocalFXState? = nil
     ) throws -> RenderSnapshot {
         guard let i = index[trackID] else { throw AudioError.missingTrack }
         var edited = project
@@ -34,6 +43,7 @@ public final class RenderSnapshot: Sendable {
         if let isSolo { edited.tracks[i].isSolo = isSolo }
         if let volume { edited.tracks[i].volume = volume }
         if let pan { edited.tracks[i].pan = pan }
+        if let fxState { edited.tracks[i].fxState = fxState }
         return RenderSnapshot(mixer: edited, reusing: self)
     }
 
@@ -112,11 +122,13 @@ private struct PreparedClip: Sendable {
 
 private struct PreparedTrack: Sendable {
     let clips: [PreparedClip]
+    let gate: NoiseGateDSP.Parameters
     let leftGain: Float
     let rightGain: Float
 
     init(_ track: Track, solo: Bool, clips: [PreparedClip]) {
         self.clips = clips
+        gate = NoiseGateDSP.Parameters(track.fxState.gate)
         let volume = track.isMuted || (solo && !track.isSolo) ? 0 : min(1.5, max(0, track.volume))
         let balance = min(1, max(-1, track.pan))
         leftGain = volume * (1 - max(0, balance))
@@ -215,7 +227,15 @@ public final class TimelineRenderer: Sendable {
         id: UUID, startFrame: Int64, frameCount: Int,
         left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, countInTo: Int64? = nil
     ) {
-        render(.track(id), startFrame, frameCount, left, right, countInTo)
+        render(.track(id, nil), startFrame, frameCount, left, right, countInTo)
+    }
+
+    /// A graph owns the gate history. Stateless timeline reads stay dry and seekable.
+    func renderSource(
+        id: UUID, gate: NoiseGateDSP, startFrame: Int64, frameCount: Int,
+        left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, countInTo: Int64?
+    ) {
+        render(.track(id, gate), startFrame, frameCount, left, right, countInTo)
     }
 
     /// Live monitor mix. Offline graphs pull individual tracks only.
@@ -234,7 +254,7 @@ public final class TimelineRenderer: Sendable {
         render(.metronome, startFrame, frameCount, left, right, countInTo)
     }
 
-    private enum Target { case track(UUID), mix(Bool), metronome }
+    private enum Target { case track(UUID, NoiseGateDSP?), mix(Bool), metronome }
 
     private func render(
         _ target: Target, _ startFrame: Int64, _ frameCount: Int,
@@ -250,9 +270,11 @@ public final class TimelineRenderer: Sendable {
         let start = min(end, max(startFrame, countInTo ?? startFrame))
         let skip = Int(start - startFrame)
         switch target {
-        case .track(let id):
+        case .track(let id, let gate):
             if start < end, let i = state.index[id] {
                 state.tracks[i].add(start: start, end: end, left: left + skip, right: right + skip)
+                gate?.process(left: left + skip, right: right + skip, frames: frameCount - skip,
+                              parameters: state.tracks[i].gate)
             }
             return
         case .mix(let includeMetronome):

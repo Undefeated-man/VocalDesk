@@ -1,9 +1,21 @@
 import AppKit
+import SwiftUI
 import UniformTypeIdentifiers
 import VocalDeskCore
 
 extension UTType {
     static let vocalDeskProject = UTType(exportedAs: "com.vocaldesk.project", conformingTo: .package)
+}
+
+extension ExportFormat {
+    var contentType: UTType {
+        switch self {
+        case .wav: return .wav
+        case .m4a:
+            // The generic MPEG-4 audio type can make NSSavePanel append ".mp4".
+            return UTType(filenameExtension: rawValue, conformingTo: .audio) ?? .mpeg4Audio
+        }
+    }
 }
 
 extension WorkspaceViewModel {
@@ -80,7 +92,7 @@ extension WorkspaceViewModel {
         let folder = scratch.appendingPathComponent(UUID().uuidString)
         runIO("正在合并片段") {
             defer { try? FileManager.default.removeItem(at: folder) }
-            return try OfflineExporter().bounceTrack(id: track.id, snapshot: plan, into: folder)
+            return try OfflineExporter().bounceTrack(id: track.id, snapshot: plan, into: folder, includeEffects: false)
         } completion: { [self] bounce in
             var asset = bounce.audio.asset
             asset.cachedFileName = asset.id.uuidString + ".caf"
@@ -96,7 +108,7 @@ extension WorkspaceViewModel {
         }
     }
 
-    func exportWAV() {
+    func exportMix() {
         guard canEdit else { return }
         let plan = snapshot
         guard plan.endFrame > 0 else { problem = "请先录制或导入音频。"; return }
@@ -105,15 +117,34 @@ extension WorkspaceViewModel {
             return
         }
         let panel = NSSavePanel()
-        panel.title = "导出 WAV"
-        panel.allowedContentTypes = [.wav]
+        panel.title = "导出混音"
+        panel.prompt = "导出"
+        panel.allowedContentTypes = [ExportFormat.wav.contentType]
         panel.nameFieldStringValue = documentName + ".wav"
+        panel.isExtensionHidden = false
+        var selected = ExportFormat.wav
+        let options = NSHostingView(rootView: ExportOptionsView { [weak panel] format in
+            guard let panel else { return }
+            let name = panel.nameFieldStringValue
+            selected = format
+            panel.allowedContentTypes = [format.contentType]
+            panel.nameFieldStringValue = Self.exportName(name, format: format)
+        })
+        options.frame.size = options.fittingSize
+        panel.accessoryView = options
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        runIO("正在导出 WAV") {
-            try OfflineExporter().export(snapshot: plan, to: url)
+        let format = selected
+        runIO("正在导出 \(format.rawValue.uppercased())") {
+            try OfflineExporter().export(snapshot: plan, to: url, format: format)
         } completion: { [self] _ in
             message = "已导出 \(url.lastPathComponent)"
         }
+    }
+
+    static func exportName(_ name: String, format: ExportFormat) -> String {
+        let file = name as NSString
+        let base = ExportFormat(rawValue: file.pathExtension.lowercased()) == nil ? name : file.deletingPathExtension
+        return base + "." + format.rawValue
     }
 
     private func saveDestination(asCopy: Bool) -> URL? {
@@ -189,6 +220,26 @@ extension WorkspaceViewModel {
                 message = "有 \(loaded.warnings.count) 个音频文件缺失或损坏，相关片段将静音。"
             }
         }
+    }
+}
+
+private struct ExportOptionsView: View {
+    let select: (ExportFormat) -> Void
+    @ViewState private var format = ExportFormat.wav
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("格式", selection: $format) {
+                Text("WAV（无损）").tag(ExportFormat.wav)
+                Text("M4A（AAC 分享版）").tag(ExportFormat.m4a)
+            }
+            .pickerStyle(.segmented)
+            .tint(Studio.selectedSegment)
+            .onChange(of: format) { _, value in select(value) }
+            Text(format == .wav ? "48 kHz · 立体声 · 32 位浮点" : "48 kHz · 立体声 · 256 kbps")
+                .monospacedDigit().foregroundStyle(Studio.secondary)
+        }
+        .font(Studio.body).frame(width: 350).padding(.vertical, 10)
     }
 }
 

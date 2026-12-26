@@ -69,6 +69,7 @@ final class PlaybackGraph {
     let renderer: TimelineRenderer
     let timing = PlaybackTiming()
     private var cursors: [TrackCursor] = []
+    private var chains: [UUID: VocalFXChain] = [:]
     private var meters: [UUID: PeakMeter] = [:]
     private let master = PeakMeter()
     private var origin: Int64
@@ -90,38 +91,28 @@ final class PlaybackGraph {
         // One dry, live-only click source also clocks projects with no tracks.
         // Manual rendering (including track bounces) never attaches this node.
         if !offline {
-            let click = makeSource(trackID: nil, start: start)
+            let click = makeSource(track: nil, start: start)
             engine.attach(click)
-            try connect(click, to: main)
+            try engine.connectProject(click, to: main)
         }
+        let solo = snapshot.project.tracks.contains(where: \.isSolo)
         for track in snapshot.project.tracks {
             let id = track.id
-            let source = makeSource(trackID: id, start: start)
-            let mixer = AVAudioMixerNode()
-            engine.attach(source)
-            engine.attach(mixer)
-            let mix = min(1, max(0, track.fxState.reverb.mix))
-            if mix > 0 {
-                let reverb = AVAudioUnitReverb()
-                reverb.loadFactoryPreset(.mediumHall)
-                reverb.wetDryMix = mix * 100
-                engine.attach(reverb)
-                try connect(source, to: reverb)
-                try connect(reverb, to: mixer)
-            } else {
-                try connect(source, to: mixer)
-            }
-            try connect(mixer, to: main)
+            let chain = VocalFXChain()
+            let source = makeSource(track: (id, chain.gate), start: start)
+            try chain.attach(to: engine, source: source, state: track.fxState)
+            chain.output.outputVolume = track.isMuted || (solo && !track.isSolo) || track.volume == 0 ? 0 : 1
+            chains[id] = chain
             if !offline {
                 let meter = PeakMeter()
-                try meter.install(on: mixer)
+                try meter.install(on: chain.output)
                 meters[id] = meter
             }
         }
         if !offline { try master.install(on: main) }
     }
 
-    private func makeSource(trackID: UUID?, start: Int64) -> AVAudioSourceNode {
+    private func makeSource(track: (id: UUID, gate: NoiseGateDSP)?, start: Int64) -> AVAudioSourceNode {
         // A separate cursor per source prevents advancing once per track.
         // HAL sample time can be invalid under device resampling.
         let cursor = TrackCursor(start)
@@ -134,9 +125,9 @@ final class PlaybackGraph {
             let position = cursor.frame.wrappingAdd(Int64(count), ordering: .relaxed).oldValue
             let left = l.assumingMemoryBound(to: Float.self)
             let right = r.assumingMemoryBound(to: Float.self)
-            if let trackID {
-                renderer.renderTrack(id: trackID, startFrame: position, frameCount: Int(count),
-                                     left: left, right: right, countInTo: timing.countInTo)
+            if let track {
+                renderer.renderSource(id: track.id, gate: track.gate, startFrame: position,
+                                      frameCount: Int(count), left: left, right: right, countInTo: timing.countInTo)
             } else {
                 timing.observeOutput(frame: position, timestamp: time.pointee)
                 renderer.renderMetronome(startFrame: position, frameCount: Int(count),
@@ -147,12 +138,17 @@ final class PlaybackGraph {
         }
     }
 
-    private func connect(_ source: AVAudioNode, to destination: AVAudioNode) throws {
-        if #available(macOS 27, *) {
-            try engine.connectNode(source, to: destination, format: ProjectPCM.format)
-        } else {
-            engine.connect(source, to: destination, format: ProjectPCM.format)
+    /// Called on the control thread for edits that retain the track layout.
+    func update(_ snapshot: RenderSnapshot) throws {
+        let solo = snapshot.project.tracks.contains(where: \.isSolo)
+        for track in snapshot.project.tracks {
+            guard let chain = chains[track.id] else { throw AudioError.missingTrack }
+            try chain.update(track.fxState)
+            // Mute any existing room tail as well as new input.
+            let muted = track.isMuted || (solo && !track.isSolo) || track.volume == 0
+            if chain.output.outputVolume != (muted ? 0 : 1) { chain.output.outputVolume = muted ? 0 : 1 }
         }
+        renderer.replaceSnapshot(snapshot)
     }
 
     var frame: Int64 { cursors.first?.frame.load(ordering: .relaxed) ?? origin }
@@ -170,6 +166,7 @@ final class PlaybackGraph {
         timing.reset(countInTo: countInTo)
         origin = position
         for cursor in cursors { cursor.frame.store(position, ordering: .relaxed) }
+        for chain in chains.values { chain.gate.reset() }
         resetMeters()
     }
 
@@ -317,19 +314,20 @@ public final class AudioGraphController {
     }
 
     public func updateMixer(
-        trackID: UUID, isMuted: Bool? = nil, isSolo: Bool? = nil, volume: Float? = nil, pan: Float? = nil
+        trackID: UUID, isMuted: Bool? = nil, isSolo: Bool? = nil, volume: Float? = nil, pan: Float? = nil,
+        fxState: VocalFXState? = nil
     ) throws {
         let edited = try snapshot.updatingMixer(trackID: trackID, isMuted: isMuted, isSolo: isSolo,
-                                                volume: volume, pan: pan)
-        graph.renderer.replaceSnapshot(edited)
+                                                volume: volume, pan: pan, fxState: fxState)
+        try graph.update(edited)
     }
 
-    /// Only topology or reverb changes need a new graph.
+    /// Presets, bypasses and parameter changes retain the running graph and its cursors.
     public func replaceSnapshot(_ snapshot: RenderSnapshot) throws {
         let old = graph.renderer.snapshot.project.tracks
         let new = snapshot.project.tracks
-        if old.elementsEqual(new, by: { $0.id == $1.id && $0.fxState.reverb == $1.fxState.reverb }) {
-            graph.renderer.replaceSnapshot(snapshot)
+        if old.elementsEqual(new, by: { $0.id == $1.id }) {
+            try graph.update(snapshot)
             return
         }
         guard !isRecording else { throw AudioError.alreadyRecording }

@@ -89,7 +89,7 @@ struct StudioCommands: Commands {
             Button("保存") { model.save() }.keyboardShortcut("s").disabled(!model.canEdit)
             Button("另存为…") { model.save(asCopy: true) }
                 .keyboardShortcut("s", modifiers: [.command, .shift]).disabled(!model.canEdit)
-            Button("导出 WAV…", action: model.exportWAV).keyboardShortcut("e").disabled(!model.canEdit)
+            Button("导出混音…", action: model.exportMix).keyboardShortcut("e").disabled(!model.canEdit)
         }
         CommandGroup(replacing: .undoRedo) {
             Button("撤销") {

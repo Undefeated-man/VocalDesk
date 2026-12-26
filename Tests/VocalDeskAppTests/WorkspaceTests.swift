@@ -1,11 +1,48 @@
 import AVFAudio
 import Foundation
 import Testing
+import UniformTypeIdentifiers
 import VocalDeskCore
 @testable import VocalDeskApp
 
 @MainActor
 struct WorkspaceTests {
+    @Test func liveFXAdjustmentIsOneUndoAndRestoreRecallsThePreset() throws {
+        let model = WorkspaceViewModel()
+        let id = try #require(model.armedTrack?.id)
+        model.applyPreset(.ktv, on: id)
+        model.setAdjusting(true)
+        for mix: Float in [28, 12, 44] {
+            model.updateFX(on: id) { $0.reverb.wetDryMix = mix }
+        }
+        model.setAdjusting(false)
+        let modified = try #require(model.track(id)?.fxState)
+        #expect(modified.presetID == .custom && modified.modifiedFrom == .ktv)
+        #expect(modified.reverb.spaceSize == 68 && modified.reverb.wetDryMix == 44)
+        #expect(modified.eqBands == VocalFXPreset.ktv.state.eqBands)
+        #expect(model.project.tracks[0].fxState == VocalFXPreset.dry.state)
+        model.undo()
+        #expect(model.track(id)?.fxState == VocalFXPreset.ktv.state)
+        model.redo()
+        #expect(model.track(id)?.fxState == modified)
+        model.restorePreset(on: id)
+        #expect(model.track(id)?.fxState == VocalFXPreset.ktv.state)
+        model.applyPreset(.studio, on: id)
+        model.updateFX(on: id) { $0.eqBands[2].gainDb = -2 }
+        #expect(model.track(id)?.fxState.modifiedFrom == .studio)
+        model.applyPreset(.dry, on: id)
+        #expect(model.track(id)?.fxState == .init())
+    }
+
+    @Test func switchingFormatsKeepsTheEditedBasename() {
+        for format in ExportFormat.allCases {
+            #expect(format.contentType.preferredFilenameExtension == format.rawValue)
+        }
+        #expect(WorkspaceViewModel.exportName("试唱.第二版.WAV", format: .m4a) == "试唱.第二版.m4a")
+        #expect(WorkspaceViewModel.exportName("试唱.第二版", format: .m4a) == "试唱.第二版.m4a")
+        #expect(WorkspaceViewModel.exportName("试唱.m4a", format: .wav) == "试唱.wav")
+    }
+
     @Test func importEditSaveAndReopen() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

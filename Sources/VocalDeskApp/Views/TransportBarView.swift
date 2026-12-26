@@ -33,13 +33,13 @@ struct TransportBarView: View {
             }
             Spacer(minLength: 0)
             if !model.captureProviders.isEmpty { captureMenu }
-            Button(action: model.exportWAV) {
+            Button(action: model.exportMix) {
                 HStack(spacing: 0) {
                     Image(systemName: "square.and.arrow.up").padding(5)
                     Text("导出").fontWeight(.medium).padding(.trailing, 5)
                 }
             }
-            .buttonStyle(StudioButtonStyle()).disabled(!model.canEdit).help("导出 WAV")
+            .buttonStyle(StudioButtonStyle()).disabled(!model.canEdit).help("导出 WAV 或 M4A 混音")
             divider
             Menu {
                 Picker("外观", selection: $appearance) {

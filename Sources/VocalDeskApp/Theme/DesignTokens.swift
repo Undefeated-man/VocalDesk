@@ -35,6 +35,8 @@ enum Studio {
     static let edge = Color(day: 0x16181D, night: 0xDCE0E6).opacity(0.14)
     static let record = Color(day: 0xD64545, night: 0xE05A5A)
     static let blue = Color(day: 0x3B6FD8, night: 0x91B6FA)
+    // AppKit keeps segmented-control selection text white in both appearances.
+    static let selectedSegment = Color(day: 0x345EAE, night: 0x3C63AB)
     static let backing = Color(day: 0x4A6B6E, night: 0xBACBD7)
     static let vocal = Color(day: 0xB86B35, night: 0xE9B379)
     static let recordInk = Color(day: 0xFFFFFF, night: 0x141923)

@@ -5,7 +5,7 @@ struct MainWorkspaceView: View {
     let model: WorkspaceViewModel
     @Binding var appearance: Appearance
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @AppStorage("inspectorWidth") private var inspectorWidth = 274.0
+    @AppStorage("inspectorWidth") private var inspectorWidth = 352.0
     @GestureState private var widthDelta = 0.0
 
     var body: some View {
@@ -22,8 +22,9 @@ struct MainWorkspaceView: View {
             HStack(spacing: Studio.gap) {
                 studio
                 if let id = model.inspectorID, let track = model.track(id) {
-                    InspectorView(model: model, track: track)
-                        .frame(width: min(360, max(236, inspectorWidth - widthDelta)))
+                    VocalFXDrawerView(model: model, track: track)
+                        .id(id)
+                        .frame(width: min(410, max(320, inspectorWidth - widthDelta)))
                         .studioCard()
                         .overlay(alignment: .leading) { handle }
                         .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -140,7 +141,7 @@ struct MainWorkspaceView: View {
             .onHover { ($0 ? NSCursor.resizeLeftRight : NSCursor.arrow).set() }
             .gesture(DragGesture(coordinateSpace: .global)
                 .updating($widthDelta) { event, state, _ in state = event.translation.width }
-                .onEnded { inspectorWidth = min(360, max(236, inspectorWidth - $0.translation.width)) })
+                .onEnded { inspectorWidth = min(410, max(320, inspectorWidth - $0.translation.width)) })
             .offset(x: -Studio.gap)
     }
 }
@@ -157,27 +158,5 @@ private struct CountInOverlay: View {
             }
             .padding(28).studioCard().shadow(color: Studio.ink.opacity(0.08), radius: 16, y: 5)
         }
-    }
-}
-
-private struct InspectorView: View {
-    let model: WorkspaceViewModel
-    let track: Track
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("轨道效果").font(Studio.title)
-                Spacer()
-                ToolButton("xmark", "收起效果面板") { model.inspectorID = nil }
-            }
-            Hairline()
-            Text(track.name).font(Studio.title)
-            Text("当前预设").foregroundStyle(Studio.secondary)
-            Text(track.fxState.presetName == "Dry" ? "原声" : track.fxState.presetName)
-            Hairline()
-            Text("效果参数暂未开放编辑。").foregroundStyle(Studio.secondary)
-            Spacer()
-        }
-        .padding(20)
     }
 }
