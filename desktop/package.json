@@ -1,0 +1,72 @@
+{
+  "name": "vocaldesk",
+  "productName": "VocalDesk",
+  "version": "0.4.0",
+  "description": "VocalDesk multitrack vocal studio",
+  "author": "VocalDesk",
+  "license": "MIT",
+  "private": true,
+  "main": "dist-electron/main.js",
+  "packageManager": "pnpm@10.23.0",
+  "scripts": {
+    "dev": "tsc -p tsconfig.electron.json && node scripts/dev.mjs",
+    "build": "tsc --noEmit && vite build && tsc -p tsconfig.electron.json",
+    "test": "vitest run",
+    "icon": "node scripts/generate-icon.mjs",
+    "pack:win": "electron-builder --win --x64 --publish never",
+    "pack:linux": "electron-builder --linux AppImage --x64 --publish never"
+  },
+  "dependencies": {
+    "react": "19.2.7",
+    "react-dom": "19.2.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "4.7.0",
+    "electron": "44.9.0",
+    "electron-builder": "26.15.3",
+    "jsdom": "31.0.1",
+    "typescript": "5.9.3",
+    "vite": "6.4.3",
+    "vitest": "4.1.11"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron",
+      "esbuild"
+    ]
+  },
+  "build": {
+    "appId": "com.vocaldesk.app",
+    "productName": "VocalDesk",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "build/icon.png"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "zip"
+      ],
+      "artifactName": "VocalDesk-${version}-win-x64.zip",
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "artifactName": "VocalDesk-${version}-win-x64-setup.exe"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "AudioVideo",
+      "artifactName": "VocalDesk-${version}-linux-x86_64.AppImage",
+      "icon": "build/icon.png"
+    }
+  }
+}

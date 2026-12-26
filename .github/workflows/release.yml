@@ -6,56 +6,125 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  build-macos:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Test
-        run: swift test
-      - name: Audio null test
-        run: swift run VocalDeskAuditCLI
-      - name: Build Release
+      - run: swift test
+      - run: swift run VocalDeskAuditCLI
+      - name: Build and verify Apple Silicon app
         run: |
+          set -euo pipefail
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            ./scripts/build-app.sh --release --version "$GITHUB_REF_NAME"
+            ./scripts/build-app.sh --release --version "${GITHUB_REF_NAME#v}"
           else
             ./scripts/build-app.sh --release
           fi
-      - name: Audit bundle
-        run: |
           ./scripts/verify-clean.sh dist/VocalDesk.app
           codesign --verify --deep --strict dist/VocalDesk.app
           lipo -verify_arch arm64 dist/VocalDesk.app/Contents/MacOS/VocalDeskApp
-      - name: Archive
-        run: |
           version="$(plutil -extract CFBundleShortVersionString raw dist/VocalDesk.app/Contents/Info.plist)"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             test "$GITHUB_REF_NAME" = "v$version"
           fi
-          archive="VocalDesk-v${version}-macos-arm64.zip"
-          ditto -c -k --keepParent dist/VocalDesk.app "$archive"
-          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
-      - name: Upload manual build
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v7
+          ditto -c -k --keepParent dist/VocalDesk.app "VocalDesk-v${version}-macos-arm64.zip"
+      - uses: actions/upload-artifact@v4
         with:
-          path: ${{ env.ARCHIVE }}
-          archive: false
+          name: macos
+          path: VocalDesk-v*-macos-arm64.zip
           if-no-files-found: error
-      - name: Publish GitHub Release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+          compression-level: 0
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.23.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+      - run: pnpm --dir desktop install --frozen-lockfile
+      - name: Apply release version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node desktop/scripts/release-version.mjs
+      - run: pnpm --dir desktop test
+      - run: pnpm --dir desktop run build
+      - run: pnpm --dir desktop run pack:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            desktop/release/VocalDesk-*-win-x64-setup.exe
+            desktop/release/VocalDesk-*-win-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.23.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+      - run: pnpm --dir desktop install --frozen-lockfile
+      - name: Apply release version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node desktop/scripts/release-version.mjs
+      - run: pnpm --dir desktop test
+      - run: pnpm --dir desktop run build
+      - run: pnpm --dir desktop run pack:linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: desktop/release/VocalDesk-*-linux-x86_64.AppImage
+          if-no-files-found: error
+          compression-level: 0
+
+  publish-release:
+    needs: [build-macos, build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Publish all four packages together
+        working-directory: packages
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          files=("VocalDesk-$tag-macos-arm64.zip"
+                 "VocalDesk-$version-win-x64-setup.exe"
+                 "VocalDesk-$version-win-x64.zip"
+                 "VocalDesk-$version-linux-x86_64.AppImage")
+          for file in "${files[@]}"; do test -s "$file"; done
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "$ARCHIVE" --clobber
+            gh release upload "$tag" "${files[@]}" --clobber
           else
-            gh release create "$tag" "$ARCHIVE" --verify-tag --generate-notes
+            gh release create "$tag" "${files[@]}" --verify-tag --generate-notes
           fi

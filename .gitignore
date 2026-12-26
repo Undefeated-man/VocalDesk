@@ -5,3 +5,9 @@ dist/
 *.vocaldesk
 .DS_Store
 .swiftpm
+
+/desktop/node_modules/
+/desktop/dist/
+/desktop/dist-electron/
+/desktop/release/
+/desktop/.vite/
