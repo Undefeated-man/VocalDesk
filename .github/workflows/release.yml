@@ -27,7 +27,7 @@ jobs:
           fi
           ./scripts/verify-clean.sh dist/VocalDesk.app
           codesign --verify --deep --strict dist/VocalDesk.app
-          lipo -verify_arch arm64 dist/VocalDesk.app/Contents/MacOS/VocalDeskApp
+          lipo dist/VocalDesk.app/Contents/MacOS/VocalDeskApp -verify_arch arm64
           version="$(plutil -extract CFBundleShortVersionString raw dist/VocalDesk.app/Contents/Info.plist)"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             test "$GITHUB_REF_NAME" = "v$version"
