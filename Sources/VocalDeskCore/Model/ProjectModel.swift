@@ -2,16 +2,60 @@ import Foundation
 
 public struct Project: Codable, Equatable, Sendable {
     public static let renderSampleRate = 48_000.0
+    // Even two bars at 40 BPM must fit the signed timeline.
+    private static let maxNumerator = Int.max / Int(2 * renderSampleRate * 60 / 40)
     public let sampleRate: Double
-    public var bpm: Double
+    public var bpm: Double {
+        didSet { bpm = min(240, max(40, bpm)) }
+    }
+    public var timeSignatureNumerator: Int {
+        didSet { timeSignatureNumerator = min(Self.maxNumerator, max(1, timeSignatureNumerator)) }
+    }
+    public var isMetronomeEnabled: Bool
+    public var metronomeVolume: Float {
+        didSet { metronomeVolume = min(1, max(0, metronomeVolume)) }
+    }
+    public var countInBars: Int {
+        didSet { countInBars = min(2, max(0, countInBars)) }
+    }
     public var tracks: [Track]
     public var assets: [AudioSourceAsset]
 
-    public init(bpm: Double = 120, tracks: [Track] = [], assets: [AudioSourceAsset] = []) {
+    public init(
+        bpm: Double = 120, timeSignatureNumerator: Int = 4,
+        isMetronomeEnabled: Bool = false, metronomeVolume: Float = 0.7, countInBars: Int = 0,
+        tracks: [Track] = [], assets: [AudioSourceAsset] = []
+    ) {
         self.sampleRate = Self.renderSampleRate
-        self.bpm = bpm
+        self.bpm = min(240, max(40, bpm))
+        self.timeSignatureNumerator = min(Self.maxNumerator, max(1, timeSignatureNumerator))
+        self.isMetronomeEnabled = isMetronomeEnabled
+        self.metronomeVolume = min(1, max(0, metronomeVolume))
+        self.countInBars = min(2, max(0, countInBars))
         self.tracks = tracks
         self.assets = assets
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        guard try values.decode(Double.self, forKey: .sampleRate) == Self.renderSampleRate else {
+            throw AudioError.unsupportedFormat
+        }
+        try self.init(
+            bpm: values.decode(Double.self, forKey: .bpm),
+            timeSignatureNumerator: values.decodeIfPresent(Int.self, forKey: .timeSignatureNumerator) ?? 4,
+            isMetronomeEnabled: values.decodeIfPresent(Bool.self, forKey: .isMetronomeEnabled) ?? false,
+            metronomeVolume: values.decodeIfPresent(Float.self, forKey: .metronomeVolume) ?? 0.7,
+            countInBars: values.decodeIfPresent(Int.self, forKey: .countInBars) ?? 0,
+            tracks: values.decode([Track].self, forKey: .tracks),
+            assets: values.decode([AudioSourceAsset].self, forKey: .assets))
+    }
+
+    public static func makeDefaultVocalStudio() -> Project {
+        Project(tracks: [
+            Track(name: "伴奏", role: .backing),
+            Track(name: "人声 1", role: .vocal, isArmed: true),
+        ])
     }
 }
 

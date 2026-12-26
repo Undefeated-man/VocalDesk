@@ -6,18 +6,45 @@ public final class RenderSnapshot: Sendable {
     public let project: Project
     public let sources: [UUID: StereoBuffer]
     public let endFrame: Int64
+    public let metronome: MetronomeEngine
     fileprivate let tracks: [PreparedTrack]
     fileprivate let index: [UUID: Int]
 
     public init(project: Project, sources: [UUID: StereoBuffer]) {
         self.project = project
         self.sources = sources
+        metronome = MetronomeEngine(project: project)
         let solo = project.tracks.contains(where: \.isSolo)
         tracks = project.tracks.map { PreparedTrack($0, solo: solo, sources: sources) }
         var lookup: [UUID: Int] = [:]
         for (i, track) in project.tracks.enumerated() { lookup[track.id] = i }
         index = lookup
         endFrame = tracks.reduce(0) { max($0, $1.clips.last?.maxEnd ?? 0) }
+    }
+
+    /// Solo can change every track's gain. Reuse all prepared clips and
+    /// crossfades, then publish the complete set of gains in one snapshot.
+    public func updatingMixer(
+        trackID: UUID, isMuted: Bool? = nil, isSolo: Bool? = nil,
+        volume: Float? = nil, pan: Float? = nil
+    ) throws -> RenderSnapshot {
+        guard let i = index[trackID] else { throw AudioError.missingTrack }
+        var edited = project
+        if let isMuted { edited.tracks[i].isMuted = isMuted }
+        if let isSolo { edited.tracks[i].isSolo = isSolo }
+        if let volume { edited.tracks[i].volume = volume }
+        if let pan { edited.tracks[i].pan = pan }
+        return RenderSnapshot(mixer: edited, reusing: self)
+    }
+
+    private init(mixer project: Project, reusing old: RenderSnapshot) {
+        self.project = project
+        sources = old.sources
+        endFrame = old.endFrame
+        metronome = old.metronome
+        index = old.index
+        let solo = project.tracks.contains(where: \.isSolo)
+        tracks = zip(project.tracks, old.tracks).map { PreparedTrack($0, solo: solo, clips: $1.clips) }
     }
 }
 
@@ -88,12 +115,15 @@ private struct PreparedTrack: Sendable {
     let leftGain: Float
     let rightGain: Float
 
-    init(_ track: Track, solo: Bool, sources: [UUID: StereoBuffer]) {
+    init(_ track: Track, solo: Bool, clips: [PreparedClip]) {
+        self.clips = clips
         let volume = track.isMuted || (solo && !track.isSolo) ? 0 : min(1.5, max(0, track.volume))
         let balance = min(1, max(-1, track.pan))
         leftGain = volume * (1 - max(0, balance))
         rightGain = volume * (1 + min(0, balance))
+    }
 
+    init(_ track: Track, solo: Bool, sources: [UUID: StereoBuffer]) {
         let shift = track.latencyOffsetFrames
         var sorted = track.clips.compactMap {
             PreparedClip($0, offsetFrames: shift, sources: sources)
@@ -119,7 +149,7 @@ private struct PreparedTrack: Sendable {
             furthest = max(furthest, end)
             sorted[i].maxEnd = furthest
         }
-        clips = sorted
+        self.init(track, solo: solo, clips: sorted)
     }
 
     func add(start: Int64, end: Int64, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>) {
@@ -179,24 +209,36 @@ public final class TimelineRenderer: Sendable {
         owners.withLock { $0[$0.count - 1] }
     }
 
-    /// Both entry points overwrite two non-overlapping buffers of at least frameCount samples.
+    /// All entry points overwrite two non-overlapping buffers of at least frameCount samples.
+    /// A count-in silences program audio until the requested take, even mid-block.
     public func renderTrack(
         id: UUID, startFrame: Int64, frameCount: Int,
-        left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>
+        left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, countInTo: Int64? = nil
     ) {
-        render(id: id, startFrame: startFrame, frameCount: frameCount, left: left, right: right)
+        render(.track(id), startFrame, frameCount, left, right, countInTo)
     }
 
+    /// Live monitor mix. Offline graphs pull individual tracks only.
     public func renderMix(
         startFrame: Int64, frameCount: Int,
-        left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>
+        left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
+        includeMetronome: Bool = true, countInTo: Int64? = nil
     ) {
-        render(id: nil, startFrame: startFrame, frameCount: frameCount, left: left, right: right)
+        render(.mix(includeMetronome), startFrame, frameCount, left, right, countInTo)
     }
 
+    func renderMetronome(
+        startFrame: Int64, frameCount: Int, left: UnsafeMutablePointer<Float>,
+        right: UnsafeMutablePointer<Float>, countInTo: Int64?
+    ) {
+        render(.metronome, startFrame, frameCount, left, right, countInTo)
+    }
+
+    private enum Target { case track(UUID), mix(Bool), metronome }
+
     private func render(
-        id: UUID?, startFrame: Int64, frameCount: Int,
-        left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>
+        _ target: Target, _ startFrame: Int64, _ frameCount: Int,
+        _ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>, _ countInTo: Int64?
     ) {
         guard frameCount > 0 else { return }
         left.update(repeating: 0, count: frameCount)
@@ -205,14 +247,25 @@ public final class TimelineRenderer: Sendable {
         readers.wrappingAdd(1, ordering: .sequentiallyConsistent)
         defer { readers.wrappingSubtract(1, ordering: .sequentiallyConsistent) }
         let state = published.load(ordering: .sequentiallyConsistent).takeUnretainedValue()
-        if let id {
-            if let i = state.index[id] {
-                state.tracks[i].add(start: startFrame, end: end, left: left, right: right)
+        let start = min(end, max(startFrame, countInTo ?? startFrame))
+        let skip = Int(start - startFrame)
+        switch target {
+        case .track(let id):
+            if start < end, let i = state.index[id] {
+                state.tracks[i].add(start: start, end: end, left: left + skip, right: right + skip)
             }
-        } else {
-            for track in state.tracks {
-                track.add(start: startFrame, end: end, left: left, right: right)
+            return
+        case .mix(let includeMetronome):
+            if start < end {
+                for track in state.tracks {
+                    track.add(start: start, end: end, left: left + skip, right: right + skip)
+                }
             }
+            if !includeMetronome { return }
+        case .metronome:
+            break
         }
+        state.metronome.render(startFrame: startFrame, frameCount: frameCount, left: left, right: right,
+                               beatOneFrame: countInTo ?? 0)
     }
 }

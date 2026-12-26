@@ -30,12 +30,14 @@ private func writeTone(to url: URL, frames: AVAudioFrameCount) throws {
     try file.write(from: tone(format: file.processingFormat, frames: frames))
 }
 
-@Test(arguments: ["wav", "aiff"])
+// Keep AVAudioFile fixtures on one actor. Parallel codec initialization can
+// stall when CoreAudio component discovery is restricted.
+@MainActor @Test(arguments: ["wav", "aiff"])
 func importResamplesAndPersists(_ ext: String) throws {
     try checkImport(ext)
 }
 
-@Test func importM4A() throws {
+@MainActor @Test func importM4A() throws {
     try checkImport("m4a")
 }
 
@@ -61,7 +63,7 @@ private func checkImport(_ ext: String) throws {
     }
 }
 
-@Test func importMP3Silence() throws {
+@MainActor @Test func importMP3Silence() throws {
     try withAudioFolder { directory in
         // MPEG-1 Layer III, 128 kb/s, 48 kHz, stereo, no padding. Zero side
         // information and zero granule lengths encode silence in each frame.
@@ -77,7 +79,7 @@ private func checkImport(_ ext: String) throws {
     }
 }
 
-@Test func failedImportLeavesNoCache() throws {
+@MainActor @Test func failedImportLeavesNoCache() throws {
     try withAudioFolder { directory in
         let url = directory.appendingPathComponent("bad.wav")
         try Data([0, 1, 2, 3]).write(to: url)
@@ -89,7 +91,7 @@ private func checkImport(_ ext: String) throws {
     }
 }
 
-@Test func microphoneSinkDrainsPendingAudio() throws {
+@MainActor @Test func microphoneSinkDrainsPendingAudio() throws {
     try withAudioFolder { directory in
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
         let url = directory.appendingPathComponent("take.wav")
@@ -104,7 +106,7 @@ private func checkImport(_ ext: String) throws {
     }
 }
 
-@Test func exactBlockBoundaryRoundTrip() throws {
+@MainActor @Test func exactBlockBoundaryRoundTrip() throws {
     try withAudioFolder { directory in
         let source = directory.appendingPathComponent("exact.wav")
         let file = try ProjectPCM.createFile(at: source)

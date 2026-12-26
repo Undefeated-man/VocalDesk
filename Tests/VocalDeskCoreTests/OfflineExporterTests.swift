@@ -3,8 +3,23 @@ import Foundation
 import Testing
 import VocalDeskCore
 
-@Suite(.serialized)
+@MainActor @Suite(.serialized)
 struct OfflineExporterTests {
+    @Test func exportNeverIncludesClickOrCountIn() throws {
+        try withAudioFolder { directory in
+            let id = UUID()
+            let track = Track(name: "Silence", clips: [Clip(sourceID: id, lengthFrames: 48_001)])
+            let project = Project(isMetronomeEnabled: true, countInBars: 2, tracks: [track])
+            let source = StereoBuffer(mono: Array(repeating: 0, count: 48_001))
+            let plan = RenderSnapshot(project: project, sources: [id: source])
+            #expect(render(TimelineRenderer(snapshot: plan), count: 1).left[0] > 0)
+            let url = directory.appendingPathComponent("no-click.wav")
+            let count = try OfflineExporter().export(snapshot: plan, to: url)
+            #expect(count == 48_001)
+            #expect(try AudioImporter().readCache(at: url) == source)
+        }
+    }
+
     @Test func manualRenderingNullsAgainstTimeline() throws {
         try withAudioFolder { directory in
             let id = UUID()

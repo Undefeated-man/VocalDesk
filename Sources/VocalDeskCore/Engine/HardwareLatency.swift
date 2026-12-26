@@ -23,15 +23,21 @@ public struct HardwareLatency: Equatable, Sendable {
     }
 
     public static func current() throws -> HardwareLatency {
-        try HardwareLatency(
-            input: path(for: kAudioHardwarePropertyDefaultInputDevice, scope: kAudioObjectPropertyScopeInput),
-            output: path(for: kAudioHardwarePropertyDefaultOutputDevice, scope: kAudioObjectPropertyScopeOutput))
+        let system = AudioHardwareSystem.shared
+        guard let input = try system.defaultInputDevice, let output = try system.defaultOutputDevice else {
+            throw AudioError.inputUnavailable
+        }
+        return try measure(input: input.id, output: output.id)
+    }
+
+    static func measure(input: AudioDeviceID, output: AudioDeviceID) throws -> HardwareLatency {
+        try HardwareLatency(input: path(for: input, scope: kAudioObjectPropertyScopeInput),
+                            output: path(for: output, scope: kAudioObjectPropertyScopeOutput))
     }
 
     private static func path(
-        for selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope
+        for device: AudioDeviceID, scope: AudioObjectPropertyScope
     ) throws -> Path {
-        let device = try scalar(AudioObjectID(kAudioObjectSystemObject), selector, initial: AudioDeviceID(0))
         guard device != kAudioObjectUnknown else { throw AudioError.inputUnavailable }
         let rate = try scalar(device, kAudioDevicePropertyNominalSampleRate, initial: 0.0)
         guard rate.isFinite, rate > 0 else { throw AudioError.unsupportedFormat }

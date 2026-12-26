@@ -12,6 +12,7 @@ public enum AudioError: Error, Equatable {
     case audioComponentsUnavailable
     case microphonePermissionRequired
     case inputUnavailable
+    case outputUnavailable
     case alreadyRecording
     case captureOverrun
     case deviceProperty(OSStatus)
@@ -165,6 +166,10 @@ public struct AudioImporter: Sendable {
     /// Reload a cache or bounce without a second conversion or duplicate file.
     public func readCache(at url: URL) throws -> StereoBuffer {
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+        return try readCache(file)
+    }
+
+    func readCache(_ file: AVAudioFile) throws -> StereoBuffer {
         guard file.processingFormat.sampleRate == Project.renderSampleRate,
               file.processingFormat.channelCount == 2 else { throw AudioError.unsupportedFormat }
         var collected = PCMAccumulator()
