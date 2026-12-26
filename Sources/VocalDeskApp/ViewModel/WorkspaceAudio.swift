@@ -43,8 +43,14 @@ extension WorkspaceViewModel {
         }
     }
 
-    func refreshDevices() {
-        let route = graph?.deviceSelection ?? (try? DeviceGuard.current())
+    func refreshDevices() async {
+        let route: DeviceSelection?
+        if let graph {
+            route = graph.deviceSelection
+        } else {
+            route = await Task.detached(priority: .utility) { try? DeviceGuard.current() }.value
+            guard graph == nil, !Task.isCancelled else { return }
+        }
         if devices != route { devices = route }
     }
 
@@ -74,13 +80,34 @@ extension WorkspaceViewModel {
         countdown = nil
     }
 
+    func toggleSpacebarTransport() {
+        if take != nil {
+            stop()
+            return
+        }
+        if playing {
+            togglePlayback()
+            return
+        }
+        if lastTransportMode == .record && armedTrack != nil {
+            record()
+        } else {
+            togglePlayback()
+        }
+    }
+
     func togglePlayback() {
         if take != nil { stop(); return }
-        guard canEdit else { return }
+        guard canEdit, commitBeforeCommand(togglePlayback) else { return }
+        lastTransportMode = .play
         if playing {
             graph?.pause()
             playhead = max(0, graph?.playheadFrame ?? playhead)
             clearTransport()
+            return
+        }
+        if !project.isMetronomeEnabled && project.tracks.allSatisfy({ $0.clips.isEmpty }) {
+            message = "先导入音频、录制，或打开节拍器。"
             return
         }
         do {
@@ -105,11 +132,17 @@ extension WorkspaceViewModel {
         graph?.stop()
         playhead = 0
         clearTransport()
+        if project.lyrics?.autoScrollEnabled == true {
+            lyricIndex = 0
+            resetLyricsScrollClock()
+        }
     }
 
     func seek(to frame: Int64) {
         guard canEdit else { return }
         playhead = max(0, frame)
+        resetLyricsScrollClock()
+        if project.lyrics?.syncWithTimestamps == true { syncLyricsDuringPlayback() }
         if playing {
             do { try graph?.seek(to: playhead) }
             catch { stop(); report(error) }
@@ -118,7 +151,9 @@ extension WorkspaceViewModel {
 
     func record(on trackID: UUID? = nil) {
         if take != nil { stop(); return }
-        guard canEdit, let target = trackID ?? armedTrack?.id, let track = track(target) else { return }
+        guard canEdit, commitBeforeCommand({ self.record(on: trackID) }),
+              let target = trackID ?? armedTrack?.id, let track = track(target) else { return }
+        lastTransportMode = .record
         busy = "正在准备录音"
         Task {
             do { try await MicrophoneAccess.request() }
@@ -127,7 +162,7 @@ extension WorkspaceViewModel {
             let url = scratch.appendingPathComponent("\(UUID()).caf")
             do {
                 let controller = try playbackGraph()
-                try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+                try prepareScratch()
                 let start = playhead
                 try controller.startRecording(to: url, at: start)
                 devices = controller.deviceSelection

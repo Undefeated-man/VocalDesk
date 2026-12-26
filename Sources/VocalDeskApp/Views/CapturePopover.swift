@@ -7,15 +7,24 @@ struct CaptureButton: View {
 
     var body: some View {
         @Bindable var session = model.capture
-        ToolButton(session.isRecording ? "waveform" : "waveform.badge.plus",
-                   session.isRecording ? "查看并停止伴奏录制" : "录制伴奏",
-                   accent: session.isRecording ? .record : nil) {
-            model.refreshCaptureTargets()
+        Button {
             session.isPresented = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: session.isRecording ? "waveform" : "waveform.badge.plus")
+                    .font(.system(size: 17, weight: .medium))
+                Text(session.isRecording ? "内录中" : "内录")
+                    .font(.system(size: 15, weight: .medium))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
+        .buttonStyle(StudioButtonStyle(accent: session.isRecording ? .record : nil))
         .disabled(!session.isRecording && !model.canEdit)
+        .studioTooltip(session.isRecording ? "查看并停止伴奏内录" : "从指定应用或系统扬声器直接录制伴奏")
         .popover(isPresented: $session.isPresented, arrowEdge: .bottom) {
             CapturePopover(model: model)
+                .task { await model.refreshCaptureTargets() }
         }
     }
 }
@@ -23,18 +32,35 @@ struct CaptureButton: View {
 private struct CapturePopover: View {
     let model: WorkspaceViewModel
     private var session: CaptureSession { model.capture }
+    @ViewState private var query = ""
+    @FocusState private var searchFocused: Bool
+
+    private var filteredOptions: [CaptureSession.Option] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return session.options.filter { option in
+            let name = option.target.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return false }
+            if trimmed.isEmpty { return true }
+            return name.lowercased().contains(trimmed)
+                || option.target.detail.lowercased().contains(trimmed)
+        }
+    }
 
     var body: some View {
         @Bindable var capture = session
-        VStack(alignment: .leading, spacing: Studio.gap) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("录制伴奏").font(Studio.title)
                 Spacer()
-                ToolButton("arrow.clockwise", "刷新音源", action: model.refreshCaptureTargets)
-                    .disabled(!model.canEdit)
+                if session.refreshing { ProgressView().controlSize(.small) }
+                ToolButton("arrow.clockwise", "刷新音源") {
+                    Task { await model.refreshCaptureTargets() }
+                }
+                .disabled(!model.canEdit || session.refreshing)
                 ToolButton("xmark", "收起") { session.isPresented = false }
             }
-            targets.disabled(!model.canEdit)
+            searchBar.disabled(!model.canEdit)
+            targets.disabled(!model.canEdit || session.refreshing)
             Hairline()
             Toggle(isOn: $capture.autoTrimSilence) {
                 Text("录完自动去首尾静音并对齐 0:00").frame(maxWidth: .infinity, alignment: .leading)
@@ -50,6 +76,7 @@ private struct CapturePopover: View {
                             .padding(.horizontal, 14).frame(height: 30)
                     }
                     .buttonStyle(StudioButtonStyle(accent: .primary))
+                    .disabled(session.selected == nil)
                 }
                 .padding(.vertical, 4)
             }
@@ -57,40 +84,91 @@ private struct CapturePopover: View {
         }
         .lineLimit(nil)
         .font(Studio.body).foregroundStyle(Studio.ink).tint(Studio.blue)
-        .padding(22).frame(width: 366)
-        .studioCard()
-        .background(.regularMaterial, in: Studio.panel)
-        .presentationBackground(.clear)
+        .padding(20).frame(width: 376)
+        .onChange(of: searchFocused) { _, focused in
+            model.setFocus(.search, active: focused)
+        }
+        .onDisappear { model.setFocus(.search, active: false) }
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Studio.secondary)
+            TextField("搜索正在播放的应用…", text: $query)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .focused($searchFocused)
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Studio.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 34)
+        .background(Studio.ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Studio.edge, lineWidth: 1)
+        )
     }
 
     private var targets: some View {
-        ScrollViewReader { reader in
+        let items = filteredOptions
+        return ScrollViewReader { reader in
             ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(session.options) { option in
-                        let selected = session.selection == option.id
-                        Button {
-                            session.selection = option.id
-                            session.status = CaptureStatus()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: selected ? "checkmark" : "circle")
-                                    .frame(width: 18)
-                                Text(option.target.displayName).fontWeight(selected ? .medium : .regular)
-                                Spacer(minLength: 6)
-                                Text(option.target.detail).fixedSize()
-                                    .foregroundStyle(selected ? Studio.onAccent :
-                                        (option.target.isActive ? Studio.backing : Studio.secondary))
+                if items.isEmpty {
+                    Text(session.refreshing ? "正在获取音源…" : "没有匹配的应用")
+                        .foregroundStyle(Studio.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 72)
+                } else {
+                    VStack(spacing: 3) {
+                        ForEach(items) { option in
+                            let selected = session.selection == option.id
+                            let isPlaying = option.target.isActive
+                            let isSystemAll = option.target.detail.contains("不含")
+                            let nameColor: Color = selected
+                                ? Studio.onAccent
+                                : (isPlaying || isSystemAll ? Studio.ink : Studio.secondary.opacity(0.84))
+                            let detailColor: Color = selected
+                                ? Studio.onAccent.opacity(0.92)
+                                : (isPlaying ? Studio.backing : Studio.secondary.opacity(0.72))
+                            Button {
+                                session.selection = option.id
+                                session.status = CaptureStatus()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: selected ? "checkmark" : "circle")
+                                        .font(.system(size: 13, weight: isPlaying || selected ? .semibold : .regular))
+                                        .foregroundStyle(nameColor)
+                                        .frame(width: 18)
+                                    Text(option.target.displayName)
+                                        .fontWeight(isPlaying ? .bold : (selected || isSystemAll ? .medium : .regular))
+                                        .foregroundStyle(nameColor)
+                                    Spacer(minLength: 8)
+                                    Text(option.target.detail)
+                                        .font(.system(size: 12, weight: isPlaying ? .semibold : .regular))
+                                        .fixedSize()
+                                        .foregroundStyle(detailColor)
+                                }
+                                .lineLimit(1).frame(height: 36).padding(.horizontal, 12)
                             }
-                            .lineLimit(1).frame(height: 34).padding(.horizontal, 12)
+                            .buttonStyle(StudioButtonStyle(accent: selected ? .primary : nil))
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .id(option.id)
                         }
-                        .buttonStyle(StudioButtonStyle(accent: selected ? .primary : nil))
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .id(option.id)
                     }
                 }
             }
-            .frame(height: CGFloat(min(5, session.options.count)) * 34)
+            .frame(height: CGFloat(max(2, min(6, items.count))) * 39)
             .onAppear { if let id = session.selection { reader.scrollTo(id) } }
         }
     }
@@ -116,7 +194,7 @@ private struct CapturePopover: View {
 
     private var action: some View {
         let active = session.isRecording
-        let ready = active || (model.canEdit && session.selected != nil)
+        let ready = active || (model.canEdit && !session.refreshing && filteredOptions.contains { $0.id == session.selection })
         return Button {
             if active { model.finishCapture() } else { model.startCapture() }
         } label: {

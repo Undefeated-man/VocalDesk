@@ -9,6 +9,19 @@ public struct VocalFXPreset: Identifiable, Sendable {
 
     public static let dry = VocalFXPreset(name: "原声干声", state: .init())
 
+    public static let clear = VocalFXPreset(name: "清澈人声", state: .init(
+        builtIn: .clear,
+        gate: .init(isEnabled: true, thresholdDb: -54, attackMs: 1.5, releaseMs: 120, reductionDb: 14),
+        eqBands: [
+            .init(frequency: 100, q: 0.707, filterType: .highPass),
+            .init(frequency: 260, gainDb: -2.5, q: 1.2),
+            .init(frequency: 3_800, gainDb: 3.0, q: 1.0),
+            .init(frequency: 11_000, gainDb: 3.2, q: 0.707, filterType: .highShelf)
+        ],
+        compressor: .init(isEnabled: true, thresholdDb: -18, headRoomDb: 8,
+                          attackSec: 0.012, releaseSec: 0.14, makeupGainDb: 2.5),
+        reverb: .init(isEnabled: true, wetDryMix: 14, spaceSize: 24, preDelayMs: 14, brightness: 82)))
+
     public static let ktv = VocalFXPreset(name: "KTV 模式", state: .init(
         builtIn: .ktv,
         eqBands: [
@@ -46,7 +59,7 @@ public struct VocalFXPreset: Identifiable, Sendable {
                           attackSec: 0.02, releaseSec: 0.2, makeupGainDb: 1),
         reverb: .init(isEnabled: true, wetDryMix: 52, spaceSize: 82, preDelayMs: 18, brightness: 85)))
 
-    public static let builtIns: [Self] = [.dry, .ktv, .studio, .bathroom]
+    public static let builtIns: [Self] = [.dry, .clear, .ktv, .studio, .bathroom]
 }
 
 /// RBJ Audio EQ Cookbook, with Q (not shelf slope) as the independent variable.

@@ -34,7 +34,7 @@ public final class MicRecorder: CaptureSourceProvider {
         // Pin just this engine. Do not change the Mac's default microphone or
         // open the headset's default input as a fallback if routing fails.
         try node.auAudioUnit.setDeviceID(input.id)
-        if selection.isMonitoringEnabled {
+        if selection.isMonitoringEnabled && output.id == input.id {
             try engine.outputNode.auAudioUnit.setDeviceID(output.id)
         }
         guard node.auAudioUnit.deviceID == input.id else { throw AudioError.inputUnavailable }
@@ -43,7 +43,7 @@ public final class MicRecorder: CaptureSourceProvider {
               format.commonFormat == .pcmFormatFloat32, !format.isInterleaved else {
             throw AudioError.inputUnavailable
         }
-        if selection.isMonitoringEnabled {
+        if selection.isMonitoringEnabled && output.id == input.id {
             try engine.connectProject(node, to: engine.mainMixerNode, format: format)
         }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

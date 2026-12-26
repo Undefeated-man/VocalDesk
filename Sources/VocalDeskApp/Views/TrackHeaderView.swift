@@ -5,6 +5,7 @@ struct TrackHeaderView: View {
     let model: WorkspaceViewModel
     let track: Track
     @ViewState private var name = ""
+    @ViewState private var showTrackMenu = false
     @FocusState private var renaming: Bool
 
     private var selected: Bool { model.selectedTrackID == track.id }
@@ -14,7 +15,7 @@ struct TrackHeaderView: View {
     var body: some View {
         VStack(spacing: 5) {
             titleRow
-            StereoMeter(peak: model.peaks[track.id] ?? .silence, color: recording ? Studio.recordSignal : color)
+            StereoMeter(model: model, id: track.id, color: recording ? Studio.recordSignal : color)
                 .frame(height: 9).padding(.vertical, 3)
             control("音量", value: track.volume == 0 ? "−∞ dB" : String(format: "%+.1f dB", 20 * log10(track.volume))) {
                 Slider(value: mixer(\.volume), in: 0...1.5, onEditingChanged: model.setAdjusting)
@@ -57,23 +58,33 @@ struct TrackHeaderView: View {
                 .font(Studio.title).textFieldStyle(.plain).focused($renaming)
                 .onChange(of: track.name, initial: true) { _, value in name = value }
                 .onChange(of: renaming) { _, focused in
-                    model.editingText = focused
                     if focused { model.select(track.id) }
-                    else {
+                    model.setFocus(.track(track.id), active: focused) {
                         model.renameTrack(track.id, to: name)
                         name = model.track(track.id)?.name ?? track.name
                     }
                 }
+                .onDisappear { model.setFocus(.track(track.id), active: false) }
                 .onSubmit { renaming = false }
                 .onExitCommand { name = track.name; renaming = false }
                 .disabled(!model.canEdit)
                 .help("点击修改轨道名称")
-            ToolButton(recording ? "stop.fill" : track.isArmed ? "circle.fill" : "record.circle",
-                       recording ? "结束录音" : "录到\(track.name)",
-                       color: Studio.secondary, accent: track.isArmed || recording ? .record : nil) {
-                model.record(on: track.id)
+            Button {
+                model.select(track.id)
+                let willArm = !track.isArmed
+                model.edit { project in
+                    for i in project.tracks.indices {
+                        project.tracks[i].isArmed = willArm && project.tracks[i].id == track.id
+                    }
+                }
+            } label: {
+                Text("R").fontWeight(.semibold).frame(width: 26, height: 28)
             }
-            .disabled(!model.canEdit && !recording)
+            .buttonStyle(StudioButtonStyle(accent: track.isArmed || recording ? .record : nil, ink: Studio.secondary))
+            .disabled(!model.canEdit)
+            .accessibilityLabel(track.isArmed ? "取消武装录音" : "设为待录轨道")
+            .accessibilityValue(track.isArmed ? "开" : "关")
+            .studioTooltip(track.isArmed ? "已设为待录轨道（点击顶栏「录制」开录）" : "点击设为待录轨道")
             toggle("M", "静音", \.isMuted, .primary)
             toggle("S", "独奏", \.isSolo, .solo)
             Button {
@@ -82,27 +93,53 @@ struct TrackHeaderView: View {
                 Text("FX").fontWeight(.semibold).frame(width: 30, height: 28)
             }
             .buttonStyle(StudioButtonStyle(accent: model.inspectorID == track.id ? .primary : nil, ink: Studio.secondary))
-            .help("轨道效果")
-            Menu {
-                Button("导入音频…") { model.chooseAudio(for: track.id) }
-                Button("重命名") { renaming = true }
-                Button("回环校准…") { model.showCalibration(on: track.id) }
-                Button("重置混音") {
-                    model.updateTrack(track.id) {
-                        $0.volume = 1
-                        $0.pan = 0
-                        $0.latencyOffsetMs = 0
-                        $0.isMuted = false
-                        $0.isSolo = false
+            .studioTooltip("打开轨道人声调音抽屉（预设 / EQ / 混响 / 压缩）")
+            Button {
+                StudioTooltipController.shared.dismiss()
+                showTrackMenu.toggle()
+            } label: {
+                Image(systemName: "ellipsis").font(.system(size: 15, weight: .medium)).frame(width: 20, height: 20).padding(5)
+            }
+            .buttonStyle(StudioButtonStyle())
+            .disabled(!model.canEdit).accessibilityLabel("轨道选项").studioTooltip("轨道更多操作")
+            .popover(isPresented: $showTrackMenu, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(track.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Studio.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 4)
+                    StudioMenuOptionRow(symbol: "square.and.arrow.down", title: "导入音频到此轨…") {
+                        showTrackMenu = false
+                        model.chooseAudio(for: track.id)
+                    }
+                    StudioMenuOptionRow(symbol: "pencil", title: "重命名轨道") {
+                        showTrackMenu = false
+                        DispatchQueue.main.async { renaming = true }
+                    }
+                    StudioMenuOptionRow(symbol: "metronome", title: "回环延迟校准…") {
+                        showTrackMenu = false
+                        model.showCalibration(on: track.id)
+                    }
+                    StudioMenuOptionRow(symbol: "arrow.counterclockwise", title: "重置音量与声像") {
+                        showTrackMenu = false
+                        model.updateTrack(track.id) {
+                            $0.volume = 1
+                            $0.pan = 0
+                            $0.latencyOffsetMs = 0
+                            $0.isMuted = false
+                            $0.isSolo = false
+                        }
+                    }
+                    Hairline().padding(.vertical, 4)
+                    StudioMenuOptionRow(symbol: "trash", title: "移除轨道", destructive: true) {
+                        showTrackMenu = false
+                        model.removeTrack(track.id)
                     }
                 }
-                Divider()
-                Button("移除轨道", role: .destructive) { model.removeTrack(track.id) }
-            } label: {
-                Image(systemName: "ellipsis").frame(width: 16, height: 18).padding(5)
+                .padding(14)
+                .frame(width: 244)
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .disabled(!model.canEdit).help("轨道选项")
         }
     }
 
@@ -150,10 +187,12 @@ struct TrackHeaderView: View {
 }
 
 private struct StereoMeter: View {
-    let peak: StereoPeak
+    let model: WorkspaceViewModel
+    let id: UUID
     let color: Color
 
     var body: some View {
+        let peak = model.peaks[id] ?? .silence
         Canvas { context, size in
             for (i, db) in [peak.leftDBFS, peak.rightDBFS].enumerated() {
                 let fraction = CGFloat(max(0, min(1, (db + 60) / 60)))

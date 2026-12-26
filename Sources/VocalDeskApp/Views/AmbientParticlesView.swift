@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Coherent 9,025-grain (95 × 95 isotropic stratified surface) 3D particle sheet.
+/// Coherent 4,624-grain (68 × 68 isotropic stratified surface) 3D particle sheet.
 /// Equal spacing along both surface axes with sub-cell jitter eliminates any
 /// visible "lines" or grid rows, reading as a continuous velvety 3D sand/silk
 /// surface that morphs between a sculpted spiral blossom sphere and a full-screen
@@ -11,9 +11,13 @@ struct AmbientParticlesView: View {
     @Environment(\.appearsActive) private var appearsActive
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(StudioPreferences.ambientParticlesKey) private var particlesEnabled = true
+
+    @ViewState private var trackingMenu = false
 
     var body: some View {
         let isWindowActive = appearsActive && scenePhase == .active && !obscured
+            && !trackingMenu
         let reduced = reducedMotion
         let isDark = colorScheme == .dark
         ZStack {
@@ -28,11 +32,15 @@ struct AmbientParticlesView: View {
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduced || !isWindowActive)) { tick in
-                Canvas(renderer: SurfaceChoreographyField.draw)
-                    .environment(\.particleTime, reduced ? 0 : tick.date.timeIntervalSinceReferenceDate)
+            if particlesEnabled {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduced || !isWindowActive)) { tick in
+                    let time = reduced ? 0 : tick.date.timeIntervalSinceReferenceDate
+                    Canvas(rendersAsynchronously: true) { context, size in
+                        SurfaceChoreographyField.draw(in: &context, size: size, time: time, dark: isDark)
+                    }
+                }
+                .blur(radius: 0.65)
             }
-            .blur(radius: isDark ? 0.55 : 0.85)
 
             Studio.backdrop
                 .opacity(isDark ? 0.18 : 0.24)
@@ -40,21 +48,17 @@ struct AmbientParticlesView: View {
         .clipped()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+            StudioTooltipController.shared.dismiss()
+            trackingMenu = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+            trackingMenu = false
+        }
     }
 }
 
-private enum ParticleTime: EnvironmentKey {
-    static let defaultValue: TimeInterval = 0
-}
-
-private extension EnvironmentValues {
-    var particleTime: TimeInterval {
-        get { self[ParticleTime.self] }
-        set { self[ParticleTime.self] = newValue }
-    }
-}
-
-private enum SurfaceChoreographyField {
+enum SurfaceChoreographyField {
     private struct Grain {
         let u: Double           // 0...1 isotropic surface coord
         let v: Double           // 0...1 isotropic surface coord
@@ -69,6 +73,7 @@ private enum SurfaceChoreographyField {
         let wx: Double
         let wy: Double
         let wz: Double
+        let ripple: Double
 
         let morphDelay: Double
         let driftPhase: Double
@@ -87,8 +92,7 @@ private enum SurfaceChoreographyField {
             return Double(seed >> 11) * 0x1p-53
         }
 
-        // Isotropic 95 × 95 stratified surface = 9,025 grains (equal density in U and V -> pure velvety surface, zero lines)
-        let gridN = 95
+        let gridN = 68
         let invN = 1.0 / Double(gridN)
         var list: [Grain] = []
         list.reserveCapacity(gridN * gridN)
@@ -135,7 +139,8 @@ private enum SurfaceChoreographyField {
                 let driftY = sin(driftAngleB) * driftAmp
                 let driftZ = sin(driftAngleA) * driftAmp
 
-                let radius = 0.90 + pow(unit(), 1.9) * 1.15
+                // Match projected ink area after switching from 95² circles to 68² squares.
+                let radius = (0.90 + pow(unit(), 1.9) * 1.15) * 1.238
                 // Smooth color zones across the surface (titanium sapphire -> icy pearl -> warm champagne)
                 let colorField = 0.5 + 0.5 * sin(u * 4.5 + v * 3.2) + (unit() - 0.5) * 0.35
                 let tone = colorField < 0.48 ? 0 : (colorField < 0.78 ? 1 : 2)
@@ -143,7 +148,7 @@ private enum SurfaceChoreographyField {
                 list.append(Grain(
                     u: u, v: v,
                     bx: bx, by: by, bz: bz, blossomHighlight: blossomHighlight,
-                    wx: wx, wy: wy, wz: wz,
+                    wx: wx, wy: wy, wz: wz, ripple: hypot(wx * 0.82, wz * 1.05) * 3.4,
                     morphDelay: morphDelay,
                     driftPhase: driftPhase, driftSpeed: driftSpeed,
                     driftX: driftX, driftY: driftY, driftZ: driftZ,
@@ -174,15 +179,12 @@ private enum SurfaceChoreographyField {
         return c * c * c * (c * (c * 6.0 - 15.0) + 10.0)
     }
 
-    static func draw(in context: inout GraphicsContext, size: CGSize) {
-        let t = context.environment.particleTime
-        let dark = context.environment.colorScheme == .dark
+    static func draw(in context: inout GraphicsContext, size: CGSize, time t: Double, dark: Bool) {
         let palette = dark ? darkColors : lightColors
         let w = size.width
         let h = size.height
         let cx = w * 0.5
         let cy = h * 0.5
-        let focal = max(w, h) * 0.68
 
         // Serene 34-second slow-motion cycle:
         // Hold blossom sphere -> unfurl smoothly as one continuous fabric -> hold wave sheet -> gather back
@@ -198,15 +200,6 @@ private enum SurfaceChoreographyField {
             globalMorph = 1.0 - smootherstep((cycle - 0.76) / 0.24)
         }
 
-        // Calm, dignified 3D longitudinal (pitch) + lateral (yaw) + subtle roll rotation
-        let yaw = t * 0.078 + 0.18 * sin(t * 0.039)
-        let pitch = 0.28 * sin(t * 0.061) + 0.12 * cos(t * 0.037) + 0.26 * globalMorph
-        let roll = 0.07 * sin(t * 0.047)
-
-        let cosY = cos(yaw), sinY = sin(yaw)
-        let cosP = cos(pitch), sinP = sin(pitch)
-        let cosR = cos(roll), sinR = sin(roll)
-
         // Volumetric soft underglow following the surface center
         let auraR = max(w, h) * (0.38 + 0.12 * globalMorph)
         let auraCenter = CGPoint(x: cx + w * 0.05 * sin(t * 0.07), y: cy + h * 0.04 * cos(t * 0.06))
@@ -218,6 +211,32 @@ private enum SurfaceChoreographyField {
             with: .radialGradient(Gradient(colors: [auraA, auraB.opacity(0.32), .clear]),
                                   center: auraCenter, startRadius: 0, endRadius: auraR)
         )
+
+        let paths = paths(size: size, time: t, morph: globalMorph)
+        let bucketAlphas: [Double] = dark ? [0.34, 0.68, 0.96] : [0.24, 0.50, 0.78]
+        for tone in 0..<3 {
+            let color = palette[tone]
+            for bucket in 0..<3 {
+                context.opacity = bucketAlphas[bucket]
+                context.fill(paths[tone * 3 + bucket], with: .color(color))
+            }
+        }
+    }
+
+    static func paths(size: CGSize, time t: Double, morph globalMorph: Double) -> [Path] {
+        let w = size.width
+        let h = size.height
+        let cx = w * 0.5
+        let cy = h * 0.5
+        let focal = max(w, h) * 0.68
+        // Calm, dignified 3D longitudinal (pitch) + lateral (yaw) + subtle roll rotation
+        let yaw = t * 0.078 + 0.18 * sin(t * 0.039)
+        let pitch = 0.28 * sin(t * 0.061) + 0.12 * cos(t * 0.037) + 0.26 * globalMorph
+        let roll = 0.07 * sin(t * 0.047)
+
+        let cosY = cos(yaw), sinY = sin(yaw)
+        let cosP = cos(pitch), sinP = sin(pitch)
+        let cosR = cos(roll), sinR = sin(roll)
 
         var paths = Array(repeating: Path(), count: 9)
 
@@ -247,8 +266,7 @@ private enum SurfaceChoreographyField {
             // State B: Continuous undulating 3D silk/sand cloth surface with directional fold shading
             let arg1 = g.wx * 1.75 + g.wz * 1.38 - tWave1
             let arg2 = g.wx * 2.83 - g.wz * 2.29 + tWave2
-            let dist = hypot(g.wx * 0.82, g.wz * 1.05)
-            let arg3 = dist * 3.4 - tRipple
+            let arg3 = g.ripple - tRipple
             let w1 = sin(arg1)
             let w2 = cos(arg2)
             let w3 = sin(arg3)
@@ -291,16 +309,22 @@ private enum SurfaceChoreographyField {
             let bucket = energy < 0.42 ? 0 : (energy < 0.68 ? 1 : 2)
 
             let r = g.radius * (0.58 + 1.05 * invZ) * (1.0 + 0.22 * m)
-            paths[g.tone * 3 + bucket].addEllipse(in: CGRect(x: px - r, y: py - r, width: r * 2, height: r * 2))
-        }
-
-        let bucketAlphas: [Double] = dark ? [0.34, 0.68, 0.96] : [0.24, 0.50, 0.78]
-        for tone in 0..<3 {
-            let color = palette[tone]
-            for bucket in 0..<3 {
-                context.opacity = bucketAlphas[bucket]
-                context.fill(paths[tone * 3 + bucket], with: .color(color))
+            let index = g.tone * 3 + bucket
+            if r <= 1.5 {
+                paths[index].addRect(CGRect(x: px - r, y: py - r, width: r * 2, height: r * 2))
+            } else {
+                // Perspective magnifies nearby grains beyond the blur footprint.
+                // Three overlapping rectangles in one nonzero fill soften their
+                // corners without curves, seams or additional draw calls.
+                let outer = min(4, r * 1.08)
+                let inner = outer * 0.42
+                let middle = outer * 0.79
+                paths[index].addRect(CGRect(x: px - outer, y: py - inner, width: outer * 2, height: inner * 2))
+                paths[index].addRect(CGRect(x: px - inner, y: py - outer, width: inner * 2, height: outer * 2))
+                paths[index].addRect(CGRect(x: px - middle, y: py - middle, width: middle * 2, height: middle * 2))
             }
         }
+
+        return paths
     }
 }

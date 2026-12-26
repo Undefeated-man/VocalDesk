@@ -140,7 +140,8 @@ struct StudioButtonStyle: ButtonStyle {
                     Capsule().fill(enabled ? accent.fill : Studio.Accent.disabled.fill)
                         .overlay { Capsule().fill(.black.opacity(feedback)) }
                 } else {
-                    Studio.ink.opacity(feedback)
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Studio.ink.opacity(feedback))
                 }
             }
             .scaleEffect(configuration.isPressed && !reduced ? 0.985 : 1)
@@ -167,11 +168,238 @@ struct ToolButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 15, weight: .medium))
-                .frame(width: 20, height: 20).padding(5)
+            Image(systemName: symbol).font(.system(size: 17, weight: .medium))
+                .frame(width: 24, height: 24).padding(7)
         }
         .buttonStyle(StudioButtonStyle(accent: accent, ink: color))
-        .accessibilityLabel(title).help(title)
+        .accessibilityLabel(title).studioTooltip(title)
+    }
+}
+
+// MARK: - 0.5s Stationary Hover Tooltip
+
+@MainActor @Observable
+final class StudioTooltipController {
+    static let shared = StudioTooltipController()
+    private(set) var isVisible = false
+    @ObservationIgnored private var panel: NSPanel?
+    @ObservationIgnored private weak var owner: NSView?
+
+    func show(_ text: String, anchoredTo view: NSView) {
+        guard !text.isEmpty, let window = view.window, window.isKeyWindow, window.attachedSheet == nil, window.isVisible else { return }
+        owner = view
+        let isDark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let content = Text(text)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(isDark ? Color(red: 0.94, green: 0.96, blue: 0.99) : Color(red: 0.10, green: 0.12, blue: 0.16))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isDark ? Color(red: 0.13, green: 0.16, blue: 0.23, opacity: 0.96)
+                                 : Color(red: 0.99, green: 0.995, blue: 1.0, opacity: 0.97))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.10), lineWidth: 1)
+            )
+            .fixedSize()
+
+        let hosting = NSHostingView(rootView: content)
+        let size = hosting.fittingSize
+        hosting.frame = NSRect(origin: .zero, size: size)
+
+        let screenRect = window.convertToScreen(view.convert(view.bounds, to: nil))
+        var originX = screenRect.midX - size.width * 0.5
+        var originY = screenRect.minY - size.height - 8
+        if let screen = window.screen ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            originX = min(max(originX, visible.minX + 8), visible.maxX - size.width - 8)
+            if originY < visible.minY + 8 {
+                originY = screenRect.maxY + 8
+            }
+        }
+
+        let targetPanel: NSPanel
+        if let existing = panel {
+            targetPanel = existing
+        } else {
+            let created = NSPanel(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            created.isOpaque = false
+            created.backgroundColor = .clear
+            created.hasShadow = true
+            created.ignoresMouseEvents = true
+            created.level = .floating
+            created.collectionBehavior = [.transient, .ignoresCycle]
+            panel = created
+            targetPanel = created
+        }
+        targetPanel.contentView = hosting
+        targetPanel.setFrame(NSRect(x: originX, y: originY, width: size.width, height: size.height), display: true)
+        targetPanel.alphaValue = 0
+        targetPanel.orderFront(nil)
+        isVisible = true
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.14
+            targetPanel.animator().alphaValue = 1
+        }
+    }
+
+    func hide(for view: NSView) {
+        guard owner === view else { return }
+        dismiss()
+    }
+
+    func dismiss() {
+        guard isVisible else { return }
+        owner = nil
+        panel?.orderOut(nil)
+        isVisible = false
+    }
+}
+
+private final class TooltipTrackingView: NSView {
+    var tooltipText = ""
+    private var tracking: NSTrackingArea?
+    private var hoverTask: Task<Void, Never>?
+    private var isInside = false
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isInside = true
+        scheduleShow()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard isInside else { return }
+        scheduleShow()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isInside = false
+        cancelAndHide()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { cancelAndHide() }
+    }
+
+    private func scheduleShow() {
+        hoverTask?.cancel()
+        StudioTooltipController.shared.hide(for: self)
+        let delayMs = StudioPreferences.tooltipDelayMs
+        guard delayMs > 0 else { return }
+        let text = tooltipText
+        hoverTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled, let self, self.isInside else { return }
+            StudioTooltipController.shared.show(text, anchoredTo: self)
+        }
+    }
+
+    func cancelAndHide() {
+        hoverTask?.cancel()
+        hoverTask = nil
+        StudioTooltipController.shared.hide(for: self)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private struct TooltipOverlay: NSViewRepresentable {
+    let text: String
+    func makeNSView(context: Context) -> TooltipTrackingView {
+        let view = TooltipTrackingView()
+        view.tooltipText = text
+        return view
+    }
+    func updateNSView(_ nsView: TooltipTrackingView, context: Context) {
+        nsView.tooltipText = text
+    }
+}
+
+extension View {
+    func studioTooltip(_ text: String) -> some View {
+        overlay { TooltipOverlay(text: text).allowsHitTesting(false) }
+    }
+}
+
+/// Spacious, unified popover menu row matching the Appearance switcher aesthetic.
+struct StudioMenuOptionRow: View {
+    let symbol: String
+    let title: String
+    var subtitle: String? = nil
+    var shortcut: String? = nil
+    var selected: Bool = false
+    var destructive: Bool = false
+    var action: () -> Void
+    @ViewState private var hovered = false
+
+    var body: some View {
+        let fg: Color = selected ? Studio.onAccent : (destructive ? Studio.recordSignal : Studio.ink)
+        let subFg: Color = selected ? Studio.onAccent.opacity(0.84) : Studio.secondary
+        Button {
+            StudioTooltipController.shared.dismiss()
+            action()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(width: 24, height: 24)
+                    .padding(3)
+                    .foregroundStyle(fg)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(fg)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(subFg)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 10)
+                if let shortcut, !selected {
+                    Text(shortcut)
+                        .font(.system(size: 12, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Studio.secondary)
+                }
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Studio.onAccent)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(
+                selected ? Studio.selectedSegment : (hovered ? Studio.ink.opacity(0.08) : Color.clear),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
     }
 }
 

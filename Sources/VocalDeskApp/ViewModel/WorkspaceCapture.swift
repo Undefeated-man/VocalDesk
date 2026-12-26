@@ -1,6 +1,7 @@
 #if ENABLE_SYSTEM_AUDIO_CAPTURE
 import Foundation
 import Observation
+import SystemAudioCapture
 import VocalDeskCore
 
 /// The workspace owns the session so dismissing a popover or opening Settings
@@ -14,6 +15,8 @@ final class CaptureSession {
     }
 
     var isPresented = false
+    private(set) var refreshing = false
+    private var didSelectInitialTarget = false
     private(set) var options: [Option] = []
     var selection: String?
     var selected: Option? { options.first { $0.id == selection } }
@@ -22,30 +25,40 @@ final class CaptureSession {
     var active: (option: Option, url: URL)?
     var isRecording: Bool { active != nil }
 
-    func refresh(_ providers: [any CaptureSourceProvider]) throws {
-        guard !isRecording else { return }
-        let available = try providers.enumerated().flatMap { i, provider in
-            try provider.availableTargets().map {
-                Option(id: "\(i):\($0.id)", target: $0, provider: provider)
-            }
+    func refresh(_ providers: [any CaptureSourceProvider]) async throws {
+        guard !isRecording, !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
+        let targets = try await Task.detached(priority: .userInitiated) {
+            try providers.map { try $0.availableTargets() }
+        }.value
+        let available = targets.enumerated().flatMap { i, group in
+            group.map { Option(id: "\(i):\($0.id)", target: $0, provider: providers[i]) }
         }
-        let initial = options.isEmpty && selection == nil
         options = available.filter { $0.target.isActive } + available.filter { !$0.target.isActive }
-        if initial { selection = options.first?.id }
+        if !didSelectInitialTarget, let first = options.first {
+            selection = first.id
+            didSelectInitialTarget = true
+        }
         // Never silently replace a vanished selection with a wider source.
         if selected == nil { selection = nil }
     }
 }
 
 extension WorkspaceViewModel {
-    func refreshCaptureTargets() {
+    static func makeLocalWorkspace() -> WorkspaceViewModel {
+        WorkspaceViewModel(captureProviders: [SystemAudioCaptureProvider()])
+    }
+
+    func refreshCaptureTargets() async {
         guard canEdit else { return }
-        do { try capture.refresh(captureProviders) }
+        do { try await capture.refresh(captureProviders) }
         catch { report(error) }
     }
 
     func startCapture() {
-        guard canEdit, let option = capture.selected else { return }
+        guard canEdit, !capture.refreshing, let option = capture.selected else { return }
+        do { try prepareScratch() } catch { report(error); return }
         if playing { stop() }
         let provider = option.provider
         let url = scratch.appendingPathComponent("\(UUID()).caf")
@@ -56,8 +69,6 @@ extension WorkspaceViewModel {
         Task {
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
-                                                            withIntermediateDirectories: true)
                     try provider.selectTarget(option.target)
                     provider.autoTrimSilence = trim
                     try provider.startRecording(to: url)

@@ -63,11 +63,13 @@ struct WorkspaceCaptureTests {
         defer { try? FileManager.default.removeItem(at: model.scratch) }
         let initial = model.project
         model.seek(to: 96_000)
-        model.refreshCaptureTargets()
+        await model.refreshCaptureTargets()
         #expect(model.capture.selected?.target.id == "active")
         model.startCapture()
         try await waitForIO(model)
         #expect(!model.canEdit && provider.autoTrimSilence && provider.selection == "active")
+        model.capture.isPresented = true
+        #expect(model.shouldPauseParticles)
         model.capture.isPresented = false
         provider.captureStatus = CaptureStatus(peak: 0.25)
         model.updateCapture()
@@ -93,7 +95,7 @@ struct WorkspaceCaptureTests {
         let model = WorkspaceViewModel(captureProviders: [provider])
         defer { try? FileManager.default.removeItem(at: model.scratch) }
         model.removeTrack(model.project.tracks[0].id)
-        model.refreshCaptureTargets()
+        await model.refreshCaptureTargets()
         model.capture.autoTrimSilence = false
         model.startCapture()
         try await waitForIO(model)
@@ -110,10 +112,12 @@ struct WorkspaceCaptureTests {
         let provider = FixtureProvider()
         let model = WorkspaceViewModel(captureProviders: [provider])
         defer { try? FileManager.default.removeItem(at: model.scratch) }
-        model.refreshCaptureTargets()
-        provider.targets.removeLast()
-        model.refreshCaptureTargets()
-        model.refreshCaptureTargets()
+        await model.refreshCaptureTargets()
+        let idle = provider.targets[0]
+        provider.targets.removeAll()
+        await model.refreshCaptureTargets()
+        provider.targets = [idle]
+        await model.refreshCaptureTargets()
         model.startCapture()
         #expect(model.capture.selected == nil && model.busy == nil)
         model.capture.selection = model.capture.options.first?.id

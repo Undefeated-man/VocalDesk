@@ -196,6 +196,7 @@ public final class AudioGraphController {
     private let recorder = MicRecorder()
     private var outputID: AudioDeviceID?
     private var intent = TransportIntent.stopped
+    private var recordingArmedAt: Date?
     public private(set) var deviceSelection: DeviceSelection
     public private(set) var lastEvent: AudioGraphEvent?
     public var onEvent: ((AudioGraphEvent) -> Void)?
@@ -278,12 +279,15 @@ public final class AudioGraphController {
         let previous = graph.frame
         let previousTarget = graph.timing.countInTo
         let start = max(0, frame ?? previous)
-        graph.reset(to: start - snapshot.metronome.countInFrames, countInTo: start)
+        let preRoll = snapshot.metronome.countInFrames
+        graph.reset(to: start - preRoll, countInTo: preRoll > 0 ? start : nil)
         do {
-            try recorder.startRecording(to: url, selection: deviceSelection, timing: graph.timing)
+            recordingArmedAt = Date()
+            try recorder.startRecording(to: url, selection: deviceSelection, timing: preRoll > 0 ? graph.timing : nil)
             intent = .recording(url)
             try startPlayback()
         } catch {
+            recordingArmedAt = nil
             let event = intent.finishTake(using: recorder, interrupted: true)
             graph.engine.stop()
             graph.reset(to: previous, countInTo: previousTarget)
@@ -336,6 +340,13 @@ public final class AudioGraphController {
     private func handleDeviceChange(_ engine: AVAudioEngine?) {
         // Ignore notifications from exporters, other documents and retired graphs.
         if let engine, engine !== graph.engine && engine !== recorder.recordingEngine { return }
+        // Ignore transient configuration-change notifications fired asynchronously by
+        // setDeviceID() right when arming the recorder, as long as the engine is running.
+        if let engine, engine === recorder.recordingEngine,
+           let armedAt = recordingArmedAt, Date().timeIntervalSince(armedAt) < 0.5,
+           engine.isRunning {
+            return
+        }
         let interruption = intent.finishTake(using: recorder, interrupted: true)
         graph.engine.stop()
         graph.resetMeters()

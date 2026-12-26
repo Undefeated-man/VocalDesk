@@ -10,6 +10,8 @@ struct TimelineCanvasView: View {
     @ViewState private var preview: Preview?
     @ViewState private var resumePlayback: Bool?
     @ViewState private var dropTarget = false
+    @ViewState private var showAddTrack = false
+    @GestureState private var dragging = false
     @ViewState private var minimumDuration = 120.0
 
     private struct Preview {
@@ -50,6 +52,15 @@ struct TimelineCanvasView: View {
                 }
                 .frame(width: size.width).clipped()
             }
+            .onChange(of: dragging) { _, active in
+                model.timelineDragging = active
+                if !active {
+                    drag = nil
+                    preview = nil
+                    finishScrub()
+                }
+            }
+            .onDisappear { model.timelineDragging = false }
             .onChange(of: model.zoom) { old, _ in
                 let cursor = Double(model.playhead) / Project.renderSampleRate
                 let oldX = cursor * pow(2, old) - origin.x
@@ -65,17 +76,37 @@ struct TimelineCanvasView: View {
 
     private var trackActions: some View {
         HStack(spacing: 12) {
-            Menu {
-                Button("添加伴奏") { model.addTrack(.backing) }
-                Button("添加人声") { model.addTrack(.vocal) }
+            Button {
+                StudioTooltipController.shared.dismiss()
+                showAddTrack.toggle()
             } label: {
-                HStack(spacing: 1) {
-                    Image(systemName: "plus").padding(5)
-                    Text("添加轨道")
-                    Image(systemName: "chevron.down").padding(4)
+                HStack(spacing: 4) {
+                    Image(systemName: "plus").font(.system(size: 14, weight: .semibold))
+                    Text("添加轨道").font(.system(size: 13.5, weight: .medium))
+                    Image(systemName: "chevron.down").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Studio.secondary)
                 }
+                .padding(.horizontal, 8).padding(.vertical, 6)
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .buttonStyle(StudioButtonStyle())
+            .popover(isPresented: $showAddTrack, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("新建轨道")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Studio.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 4)
+                    StudioMenuOptionRow(symbol: "music.note", title: "添加伴奏轨", subtitle: "放置音乐伴奏或内录片段") {
+                        showAddTrack = false
+                        model.addTrack(.backing)
+                    }
+                    StudioMenuOptionRow(symbol: "mic.fill", title: "添加人声轨", subtitle: "录唱主唱、和声或分句补录") {
+                        showAddTrack = false
+                        model.addTrack(.vocal)
+                    }
+                }
+                .padding(14)
+                .frame(width: 248)
+            }
             Spacer(minLength: 0)
             Button { model.chooseAudio() } label: {
                 HStack(spacing: 1) {
@@ -114,6 +145,7 @@ struct TimelineCanvasView: View {
             .overlay(alignment: .bottom) { Hairline() }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
+                .updating($dragging) { _, active, _ in active = true }
                 .onChanged { event in scrub(to: time.frame(event.location.x)) }
                 .onEnded { _ in finishScrub() })
             .help("上方是时间，下方是小节与拍。点按或拖动定位。")
@@ -132,13 +164,10 @@ struct TimelineCanvasView: View {
                 .frame(width: width, height: height)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
+                    .updating($dragging) { _, active, _ in active = true }
                     .onChanged(updateDrag)
                     .onEnded { _ in finishDrag() })
-                .onContinuousHover { phase in
-                    if case .active(let point) = phase, let hit = hitTest(point) {
-                        (hit.kind == .move ? NSCursor.openHand : NSCursor.resizeLeftRight).set()
-                    } else { NSCursor.arrow.set() }
-                }
+                .modifier(TimelineMenu(hitTest: hitTest, menu: timelineContextMenu))
                 .dropDestination(for: URL.self, action: { urls, point in
                     let target = track(at: point.y)?.id ?? model.selectedTrackID
                     return model.importAudio(urls, to: target, at: TimeScale(pointsPerSecond: model.pixelsPerSecond).frame(point.x))
@@ -180,6 +209,61 @@ struct TimelineCanvasView: View {
     private func track(at y: CGFloat) -> Track? {
         let index = Int(floor(y / Studio.rowHeight))
         return model.project.tracks.indices.contains(index) ? model.project.tracks[index] : nil
+    }
+
+    @ViewBuilder
+    private func timelineContextMenu(at point: CGPoint) -> some View {
+        let scale = TimeScale(pointsPerSecond: model.pixelsPerSecond)
+        let clickFrame = scale.frame(point.x)
+        if !model.canEdit {
+            Text("当前无法编辑时间线")
+        } else if let hit = hitTest(point), let hitTrack = model.track(hit.trackID) {
+            let localPlayhead = model.playhead - hitTrack.latencyOffsetFrames
+            let canSplitAtPlayhead = localPlayhead > hit.clip.timelineStartFrame && localPlayhead < hit.clip.endFrame
+
+            Button("切断（⌘B）") {
+                model.splitClip(trackID: hit.trackID, clipID: hit.clip.id, atAudibleFrame: model.playhead)
+            }
+            .disabled(!canSplitAtPlayhead)
+
+            Button("复制片段") {
+                model.duplicateClip(trackID: hit.trackID, clipID: hit.clip.id)
+            }
+
+            Button("对齐到 0:00 起点") {
+                model.alignClipToZero(trackID: hit.trackID, clipID: hit.clip.id)
+            }
+
+            if hitTrack.clips.count > 1 {
+                Button("合并该轨道全部片段（⌘J）") {
+                    model.select(hit.trackID, clip: hit.clip.id)
+                    model.mergeClips()
+                }
+            }
+
+            Divider()
+
+            Button("删除片段", role: .destructive) {
+                model.deleteClip(trackID: hit.trackID, clipID: hit.clip.id)
+            }
+        } else {
+            let targetTrack = track(at: point.y) ?? model.selectedTrack
+            Button("移动播放头到此处") {
+                model.seek(to: clickFrame)
+            }
+            if let targetTrack {
+                Button("导入音频到「\(targetTrack.name)」…") {
+                    model.select(targetTrack.id)
+                    model.chooseAudio(for: targetTrack.id)
+                }
+                if targetTrack.clips.count > 1 {
+                    Button("合并「\(targetTrack.name)」全部片段（⌘J）") {
+                        model.select(targetTrack.id)
+                        model.mergeClips()
+                    }
+                }
+            }
+        }
     }
 
     private func hitTest(_ point: CGPoint) -> TimelineEdit? {
@@ -245,7 +329,7 @@ struct TimelineCanvasView: View {
     }
 
     private func finishScrub() {
-        if resumePlayback == true { model.togglePlayback() }
+        if resumePlayback == true && !model.playing { model.togglePlayback() }
         resumePlayback = nil
     }
 }
@@ -289,5 +373,27 @@ private struct TransportOverlay: View {
                 scroll.scrollTo(x: max(0, seconds * time.pointsPerSecond - size.width * 0.2))
             } else if !model.playing && frame == 0 { scroll.scrollTo(x: 0) }
         }
+    }
+}
+
+/// Pointer motion must not invalidate the waveform canvas or every track header.
+private struct TimelineMenu<MenuContent: View>: ViewModifier {
+    let hitTest: (CGPoint) -> TimelineEdit?
+    let menu: (CGPoint) -> MenuContent
+    @ViewState private var point: CGPoint?
+
+    func body(content: Content) -> some View {
+        content
+            .onContinuousHover { phase in
+                if case .active(let position) = phase {
+                    point = position
+                    if let hit = hitTest(position) {
+                        (hit.kind == .move ? NSCursor.openHand : NSCursor.resizeLeftRight).set()
+                    } else { NSCursor.arrow.set() }
+                } else {
+                    NSCursor.arrow.set()
+                }
+            }
+            .contextMenu { if let point { menu(point) } }
     }
 }

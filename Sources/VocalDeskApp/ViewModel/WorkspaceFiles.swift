@@ -23,30 +23,34 @@ extension WorkspaceViewModel {
 
     /// Keep disk I/O, conversion, waveform generation and offline rendering off
     /// the UI thread. Lock edits until the result is committed to this document.
+    @discardableResult
     func runIO<T: Sendable>(_ label: String, work: @escaping @Sendable () throws -> T,
-                            completion: @escaping (T) -> Void) {
-        guard busy == nil else { return }
+                            completion: @escaping (T) -> Void) -> Task<Bool, Never>? {
+        guard busy == nil else { return nil }
         busy = label
-        Task {
+        return Task {
             do {
                 let result = try await Task.detached(priority: .userInitiated, operation: work).value
                 busy = nil
                 completion(result)
+                return true
             } catch {
                 busy = nil
+                exportProgress = nil
                 report(error)
+                return false
             }
         }
     }
 
     func chooseAudio(for id: UUID? = nil) {
-        guard canEdit else { return }
-        let panel = NSOpenPanel()
-        panel.title = "导入音频"
-        panel.allowedContentTypes = Self.audioExtensions.compactMap { UTType(filenameExtension: $0) }
-        panel.allowsMultipleSelection = true
-        guard panel.runModal() == .OK else { return }
-        importAudio(panel.urls, to: id ?? selectedTrackID, at: playhead)
+        guard canEdit, commitBeforeCommand({ self.chooseAudio(for: id) }) else { return }
+        let target = id ?? selectedTrackID
+        let frame = playhead
+        panels.request(.audio) { [self] reply in
+            guard case .files(let urls) = reply else { return }
+            importAudio(urls, to: target, at: frame)
+        }
     }
 
     @discardableResult
@@ -56,6 +60,7 @@ extension WorkspaceViewModel {
             problem = "请选择 WAV、MP3、M4A 或 AIFF 音频文件。"
             return false
         }
+        do { try prepareScratch() } catch { report(error); return false }
         let folder = scratch.appendingPathComponent(UUID().uuidString)
         runIO("正在导入音频") {
             defer { try? FileManager.default.removeItem(at: folder) }
@@ -88,10 +93,13 @@ extension WorkspaceViewModel {
             problem = "这条轨道缺少音频，无法合并。"
             return
         }
-        let plan = snapshot
+        let current = project
+        let buffers = sources
+        do { try prepareScratch() } catch { report(error); return }
         let folder = scratch.appendingPathComponent(UUID().uuidString)
         runIO("正在合并片段") {
             defer { try? FileManager.default.removeItem(at: folder) }
+            let plan = RenderSnapshot(project: current, sources: buffers)
             return try OfflineExporter().bounceTrack(id: track.id, snapshot: plan, into: folder, includeEffects: false)
         } completion: { [self] bounce in
             var asset = bounce.audio.asset
@@ -108,37 +116,139 @@ extension WorkspaceViewModel {
         }
     }
 
-    func exportMix() {
-        guard canEdit else { return }
-        let plan = snapshot
-        guard plan.endFrame > 0 else { problem = "请先录制或导入音频。"; return }
-        guard project.tracks.flatMap(\.clips).allSatisfy({ sources[$0.sourceID] != nil }) else {
-            problem = "工程缺少音频，请先恢复或移除缺失的片段。"
-            return
+    private func validateExportAudio() -> Bool {
+        guard project.tracks.contains(where: { !$0.clips.isEmpty }) else {
+            problem = "请先录制或导入音频。"
+            return false
         }
-        let panel = NSSavePanel()
-        panel.title = "导出混音"
-        panel.prompt = "导出"
-        panel.allowedContentTypes = [ExportFormat.wav.contentType]
-        panel.nameFieldStringValue = documentName + ".wav"
-        panel.isExtensionHidden = false
-        var selected = ExportFormat.wav
-        let options = NSHostingView(rootView: ExportOptionsView { [weak panel] format in
-            guard let panel else { return }
-            let name = panel.nameFieldStringValue
-            selected = format
-            panel.allowedContentTypes = [format.contentType]
-            panel.nameFieldStringValue = Self.exportName(name, format: format)
-        })
-        options.frame.size = options.fittingSize
-        panel.accessoryView = options
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let format = selected
-        runIO("正在导出 \(format.rawValue.uppercased())") {
-            try OfflineExporter().export(snapshot: plan, to: url, format: format)
+        guard project.tracks.allSatisfy({ $0.clips.allSatisfy { sources[$0.sourceID] != nil } }) else {
+            problem = "工程缺少音频，请先恢复或移除缺失的片段。"
+            return false
+        }
+        return true
+    }
+
+    func openVideoCoverExport() {
+        guard canEdit, commitBeforeCommand(openVideoCoverExport), validateExportAudio() else { return }
+        let current = project
+        let buffers = sources
+        let title = documentName
+        runIO("正在准备分屏字幕") {
+            let snapshot = RenderSnapshot(project: current, sources: buffers)
+            guard snapshot.endFrame > 0 else { throw AudioError.emptyAudio }
+            let screens = SubtitleTimelineBuilder.autoGenerate(
+                lyrics: current.lyrics, totalDurationSec: Double(snapshot.endFrame) / Project.renderSampleRate,
+                fallbackTitle: title)
+            return (snapshot, VideoCoverConfig(title: title, screens: screens))
+        } completion: { [self] snapshot, config in
+            videoCoverEditor = VideoCoverDraft(snapshot: snapshot, config: config)
+        }
+    }
+
+    func chooseVideoDestination() {
+        guard let draft = videoCoverEditor, busy == nil, draft.canExport else { return }
+        let directory = StudioDirectory.export.url(defaults: defaults)
+        let title = draft.config.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = (title.isEmpty ? documentName : title)
+            .replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        let name = base.lowercased().hasSuffix(".mp4") ? base : base + ".mp4"
+        panels.request(.exportVideo(name: name, directory: directory)) { [self] reply in
+            guard videoCoverEditor === draft, case .files(let urls) = reply, let url = urls.first else { return }
+            performVideoCoverExport(config: draft.config, to: url)
+        }
+    }
+
+    func performVideoCoverExport(config: VideoCoverConfig, to url: URL) {
+        guard let draft = videoCoverEditor, !panels.isPresenting, busy == nil, draft.canExport else { return }
+        let plan = draft.snapshot
+        let title = "正在导出字幕封面视频（MP4）"
+        draft.error = nil
+        exportProgress = ExportProgressState(title: title, detail: "正在渲染混音", fraction: 0)
+        runIO(title) { [self] in
+            try VideoCoverExporter().exportVideo(snapshot: plan, config: config, to: url) { fraction, stage in
+                Task { @MainActor [weak self] in
+                    guard let self, self.videoCoverEditor === draft, let current = self.exportProgress,
+                          fraction >= current.fraction else { return }
+                    self.exportProgress = ExportProgressState(title: title, detail: stage, fraction: fraction)
+                }
+            }
         } completion: { [self] _ in
+            exportProgress = nil
+            videoCoverEditor = nil
             message = "已导出 \(url.lastPathComponent)"
         }
+    }
+
+    func exportMix() {
+        guard canEdit, commitBeforeCommand(exportMix), validateExportAudio() else { return }
+        let current = project
+        let buffers = sources
+        let initial = StudioPreferences.defaultExportFormat(defaults: defaults)
+        let directory = StudioDirectory.export.url(defaults: defaults)
+        panels.request(.export(name: suggestedExportName(format: initial), format: initial, directory: directory)) { [self] reply in
+            guard case .export(let url, let format) = reply else { return }
+            let formatLabel = format.rawValue.uppercased()
+            exportProgress = ExportProgressState(
+                title: "正在导出融合混音（\(formatLabel)）",
+                detail: url.lastPathComponent,
+                fraction: 0
+            )
+            runIO("正在导出 \(formatLabel)") {
+                let plan = RenderSnapshot(project: current, sources: buffers)
+                guard plan.endFrame > 0 else { throw AudioError.emptyAudio }
+                try OfflineExporter().export(snapshot: plan, to: url, format: format) { fraction in
+                    Task { @MainActor [weak self] in
+                        self?.exportProgress?.fraction = fraction
+                    }
+                }
+            } completion: { [self] _ in
+                exportProgress = nil
+                message = "已导出 \(url.lastPathComponent)"
+            }
+        }
+    }
+
+    func exportStems() {
+        guard canEdit, commitBeforeCommand(exportStems), validateExportAudio() else { return }
+        let current = project
+        let buffers = sources
+        let initial = StudioPreferences.defaultExportFormat(defaults: defaults)
+        let directory = StudioDirectory.export.url(defaults: defaults)
+        let folderName = documentName.replacingOccurrences(of: "/", with: "-") + "-分轨"
+        panels.request(.exportStems(format: initial, directory: directory)) { [self] reply in
+            guard case .exportStems(let rootDir, let format, let includeFX) = reply else { return }
+            let targetDir = rootDir.appendingPathComponent(folderName, isDirectory: true)
+            let formatLabel = format.rawValue.uppercased()
+            exportProgress = ExportProgressState(
+                title: "正在导出全部分轨（\(formatLabel)）",
+                detail: "正在准备轨道…",
+                fraction: 0
+            )
+            runIO("正在导出分轨（\(formatLabel)）") {
+                let plan = RenderSnapshot(project: current, sources: buffers)
+                return try OfflineExporter().exportStems(
+                    snapshot: plan,
+                    toDirectory: targetDir,
+                    format: format,
+                    includeEffects: includeFX
+                ) { fraction, trackName, currentIdx, total in
+                    Task { @MainActor [weak self] in
+                        self?.exportProgress = ExportProgressState(
+                            title: "正在导出全部分轨（\(formatLabel)）",
+                            detail: "第 \(currentIdx) / \(total) 轨 · \(trackName)",
+                            fraction: fraction
+                        )
+                    }
+                }
+            } completion: { [self] urls in
+                exportProgress = nil
+                message = "已导出 \(urls.count) 条分轨至「\(targetDir.lastPathComponent)」"
+            }
+        }
+    }
+
+    func suggestedExportName(format: ExportFormat) -> String {
+        Self.exportName(documentName, format: format)
     }
 
     static func exportName(_ name: String, format: ExportFormat) -> String {
@@ -147,69 +257,71 @@ extension WorkspaceViewModel {
         return base + "." + format.rawValue
     }
 
-    private func saveDestination(asCopy: Bool) -> URL? {
-        if !asCopy, let documentURL { return documentURL }
-        let panel = NSSavePanel()
-        panel.title = "保存工程"
-        panel.nameFieldStringValue = documentName + ".vocaldesk"
-        panel.allowedContentTypes = [.vocalDeskProject]
-        panel.canCreateDirectories = true
-        return panel.runModal() == .OK ? panel.url : nil
+    func save(asCopy: Bool = false) {
+        save(asCopy: asCopy, onSuccess: {})
     }
 
-    func save(asCopy: Bool = false) {
-        guard canEdit, let destination = saveDestination(asCopy: asCopy) else { return }
+    private func save(asCopy: Bool, onSuccess: @escaping () -> Void) {
+        guard canEdit, commitBeforeCommand({ self.save(asCopy: asCopy, onSuccess: onSuccess) }) else { return }
+        if !asCopy, let documentURL {
+            writeProject(to: documentURL, onSuccess: onSuccess)
+            return
+        }
+        let directory = StudioDirectory.project.url(defaults: defaults)
+        panels.request(.save(name: documentName, asCopy: asCopy, directory: directory)) { [self] reply in
+            guard case .files(let urls) = reply, let url = urls.first else { return }
+            writeProject(to: url, onSuccess: onSuccess)
+        }
+    }
+
+    private func writeProject(to destination: URL, onSuccess: @escaping () -> Void) {
         let current = project
         let buffers = sources
         runIO("正在保存工程") {
             try ProjectPersistence().save(current, sources: buffers, to: destination)
-        } completion: { [self] saved in
+        } completion: { [self] _ in
             documentURL = destination
-            savedProject = saved
+            customProjectName = nil
+            savedProject = current
             message = "已保存 \(destination.lastPathComponent)"
+            onSuccess()
         }
     }
 
-    /// Sheet dismissal, quit and replacing this single workspace must not race a take or save.
-    func confirmReplacement() -> Bool {
-        guard canEdit else { NSSound.beep(); return false }
-        guard isDirty else { return true }
-        let alert = NSAlert()
-        alert.messageText = "保存“\(documentName)”的修改？"
-        alert.informativeText = "未保存的录音和编辑会丢失。"
-        alert.addButton(withTitle: "保存")
-        alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "不保存").hasDestructiveAction = true
-        switch alert.runModal() {
-        case .alertThirdButtonReturn: return true
-        case .alertFirstButtonReturn:
-            guard let url = saveDestination(asCopy: false) else { return false }
-            do {
-                savedProject = try ProjectPersistence().save(project, sources: sources, to: url)
-                documentURL = url
-                return true
-            } catch { report(error); return false }
-        default: return false
+    /// Only continue after explicit discard or a successful save. Cancelling
+    /// either sheet or failing I/O leaves the original session fully usable.
+    func confirmReplacement(_ proceed: @escaping () -> Void) {
+        guard canEdit else { NSSound.beep(); return }
+        guard commitBeforeCommand({ self.confirmReplacement(proceed) }) else { return }
+        guard isDirty else { proceed(); return }
+        panels.request(.replacement(name: documentName)) { [self] reply in
+            switch reply {
+            case .discard: proceed()
+            case .save: save(asCopy: false, onSuccess: proceed)
+            default: break
+            }
         }
     }
 
     func newProject() {
-        guard confirmReplacement() else { return }
-        reset(to: .makeDefaultVocalStudio(), url: nil)
+        confirmReplacement { [self] in
+            reset(to: StudioPreferences.makeConfiguredStudioProject(defaults: defaults), url: nil)
+        }
     }
 
     func chooseProject() {
-        guard canEdit else { return }
-        let panel = NSOpenPanel()
-        panel.title = "打开工程"
-        panel.allowedContentTypes = [.vocalDeskProject]
-        panel.treatsFilePackagesAsDirectories = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        openProject(url)
+        guard canEdit, commitBeforeCommand(chooseProject) else { return }
+        panels.request(.openProject) { [self] reply in
+            guard case .files(let urls) = reply, let url = urls.first else { return }
+            openProject(url)
+        }
     }
 
     func openProject(_ url: URL) {
-        guard confirmReplacement() else { return }
+        confirmReplacement { [self] in loadProject(url) }
+    }
+
+    private func loadProject(_ url: URL) {
         runIO("正在打开工程") {
             let loaded = try ProjectPersistence().load(from: url)
             try loaded.project.validateTimeline()
@@ -220,26 +332,6 @@ extension WorkspaceViewModel {
                 message = "有 \(loaded.warnings.count) 个音频文件缺失或损坏，相关片段将静音。"
             }
         }
-    }
-}
-
-private struct ExportOptionsView: View {
-    let select: (ExportFormat) -> Void
-    @ViewState private var format = ExportFormat.wav
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Picker("格式", selection: $format) {
-                Text("WAV（无损）").tag(ExportFormat.wav)
-                Text("M4A（AAC 分享版）").tag(ExportFormat.m4a)
-            }
-            .pickerStyle(.segmented)
-            .tint(Studio.selectedSegment)
-            .onChange(of: format) { _, value in select(value) }
-            Text(format == .wav ? "48 kHz · 立体声 · 32 位浮点" : "48 kHz · 立体声 · 256 kbps")
-                .monospacedDigit().foregroundStyle(Studio.secondary)
-        }
-        .font(Studio.body).frame(width: 350).padding(.vertical, 10)
     }
 }
 

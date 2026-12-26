@@ -71,7 +71,7 @@ extension WorkspaceViewModel {
     func showCalibration(on id: UUID) {
         guard canEdit else { return }
         if playing { togglePlayback() }
-        refreshDevices()
+        Task { await refreshDevices() }
         calibrationID = id
     }
 

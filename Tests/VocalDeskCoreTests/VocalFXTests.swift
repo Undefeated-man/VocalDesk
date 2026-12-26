@@ -48,15 +48,15 @@ struct VocalFXTests {
 
     @Test func distinctCompletePresets() {
         let states = VocalFXPreset.builtIns.map(\.state)
-        #expect(states.map(\.presetID) == [.dry, .ktv, .studio, .bathroom])
+        #expect(states.map(\.presetID) == [.dry, .clear, .ktv, .studio, .bathroom])
         #expect(states.allSatisfy { VocalFXState(presetID: $0.presetID) == $0 })
-        #expect(states.map(\.reverb.wetDryMix) == [0, 38, 16, 52])
-        #expect(states.map(\.reverb.spaceSize) == [0, 68, 28, 82])
-        #expect(states.map(\.reverb.preDelayMs) == [0, 28, 12, 18])
-        #expect(states.map(\.reverb.brightness) == [50, 72, 58, 85])
-        #expect(states.map(\.reverb.isEnabled) == [false, true, true, true])
+        #expect(states.map(\.reverb.wetDryMix) == [0, 14, 38, 16, 52])
+        #expect(states.map(\.reverb.spaceSize) == [0, 24, 68, 28, 82])
+        #expect(states.map(\.reverb.preDelayMs) == [0, 14, 28, 12, 18])
+        #expect(states.map(\.reverb.brightness) == [50, 82, 72, 58, 85])
+        #expect(states.map(\.reverb.isEnabled) == [false, true, true, true, true])
         #expect(states.allSatisfy { $0.eqBands.count == 4 })
-        #expect(states.map { $0.eqBands[2].gainDb } == [0, 2.5, 1.75, 2])
+        #expect(states.map { $0.eqBands[2].gainDb } == [0, 3, 2.5, 1.75, 2])
         let dry = VocalFXPreset.dry.state
         #expect(!dry.gate.isEnabled && !dry.compressor.isEnabled && !dry.eqBands.contains(where: \.isEnabled))
         let ktv = VocalFXPreset.ktv.state
