@@ -7,9 +7,9 @@ struct CaptureButton: View {
 
     var body: some View {
         @Bindable var session = model.capture
-        ToolButton(session.isRecording ? "waveform.circle.fill" : "waveform.badge.plus",
+        ToolButton(session.isRecording ? "waveform" : "waveform.badge.plus",
                    session.isRecording ? "查看并停止伴奏录制" : "录制伴奏",
-                   color: session.isRecording ? Studio.record : Studio.ink) {
+                   accent: session.isRecording ? .record : nil) {
             model.refreshCaptureTargets()
             session.isPresented = true
         }
@@ -23,8 +23,6 @@ struct CaptureButton: View {
 private struct CapturePopover: View {
     let model: WorkspaceViewModel
     private var session: CaptureSession { model.capture }
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var opaque
 
     var body: some View {
         @Bindable var capture = session
@@ -41,16 +39,17 @@ private struct CapturePopover: View {
             Toggle(isOn: $capture.autoTrimSilence) {
                 Text("录完自动去首尾静音并对齐 0:00").frame(maxWidth: .infinity, alignment: .leading)
             }
-            .toggleStyle(.switch).controlSize(.small).disabled(!model.canEdit)
+            .toggleStyle(.switch).controlSize(.small).tint(Studio.Accent.primary.fill).disabled(!model.canEdit)
             level
             if let notice = session.status.permissionNotice {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(notice, systemImage: "exclamationmark.triangle")
                         .fixedSize(horizontal: false, vertical: true)
                     Button { session.selected?.provider.openSettings() } label: {
-                        Text("打开系统设置").foregroundStyle(Studio.blue).fontWeight(.medium)
+                        Text("打开系统设置").fontWeight(.medium)
+                            .padding(.horizontal, 14).frame(height: 30)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(StudioButtonStyle(accent: .primary))
                 }
                 .padding(.vertical, 4)
             }
@@ -59,9 +58,8 @@ private struct CapturePopover: View {
         .lineLimit(nil)
         .font(Studio.body).foregroundStyle(Studio.ink).tint(Studio.blue)
         .padding(22).frame(width: 366)
-        .background(Studio.surface.opacity(opaque ? 1 : scheme == .dark ? 0.8 : 0.42), in: Studio.panel)
+        .studioCard()
         .background(.regularMaterial, in: Studio.panel)
-        .overlay { Studio.panel.strokeBorder(.white.opacity(scheme == .dark ? 0.16 : 0.7), lineWidth: 1) }
         .presentationBackground(.clear)
     }
 
@@ -76,17 +74,17 @@ private struct CapturePopover: View {
                             session.status = CaptureStatus()
                         } label: {
                             HStack(spacing: 6) {
-                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selected ? Studio.blue : Studio.secondary)
-                                    .padding(4)
+                                Image(systemName: selected ? "checkmark" : "circle")
+                                    .frame(width: 18)
                                 Text(option.target.displayName).fontWeight(selected ? .medium : .regular)
                                 Spacer(minLength: 6)
                                 Text(option.target.detail).fixedSize()
-                                    .foregroundStyle(option.target.isActive ? Studio.backing : Studio.secondary)
+                                    .foregroundStyle(selected ? Studio.onAccent :
+                                        (option.target.isActive ? Studio.backing : Studio.secondary))
                             }
-                            .lineLimit(1).frame(height: 34).padding(.trailing, 8)
+                            .lineLimit(1).frame(height: 34).padding(.horizontal, 12)
                         }
-                        .buttonStyle(StudioButtonStyle())
+                        .buttonStyle(StudioButtonStyle(accent: selected ? .primary : nil))
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         .id(option.id)
                     }
@@ -106,7 +104,7 @@ private struct CapturePopover: View {
             Text("峰值")
             GeometryReader { proxy in
                 Capsule().fill(Studio.edge).overlay(alignment: .leading) {
-                    Capsule().fill(peak >= 1 ? Studio.record : Studio.backing)
+                    Capsule().fill(peak >= 1 ? Studio.recordSignal : Studio.backing)
                         .frame(width: proxy.size.width * fraction)
                 }
             }.frame(height: 6)
@@ -124,18 +122,16 @@ private struct CapturePopover: View {
         } label: {
             HStack(spacing: 4) {
                 if model.busy != nil {
-                    ProgressView().controlSize(.small)
+                    ProgressView().controlSize(.small).tint(Studio.recordInk)
                 } else {
                     Image(systemName: active ? "stop.fill" : "circle.fill").padding(4)
                 }
                 Text(model.busy ?? (active ? "停止并导入伴奏轨" : "开始录制")).font(Studio.title)
             }
             .frame(maxWidth: .infinity).frame(height: 42)
-            .foregroundStyle(Studio.recordInk)
-            .background(active ? Studio.record : Studio.ink, in: Capsule(style: .continuous))
         }
-        .buttonStyle(.plain).keyboardShortcut(.defaultAction)
-        .disabled(!ready).opacity(ready ? 1 : 0.55)
+        .buttonStyle(StudioButtonStyle(accent: .record)).keyboardShortcut(.defaultAction)
+        .disabled(!ready)
     }
 }
 #endif

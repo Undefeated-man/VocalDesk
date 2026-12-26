@@ -14,7 +14,7 @@ struct TrackHeaderView: View {
     var body: some View {
         VStack(spacing: 5) {
             titleRow
-            StereoMeter(peak: model.peaks[track.id] ?? .silence, color: recording ? Studio.record : color)
+            StereoMeter(peak: model.peaks[track.id] ?? .silence, color: recording ? Studio.recordSignal : color)
                 .frame(height: 9).padding(.vertical, 3)
             control("音量", value: track.volume == 0 ? "−∞ dB" : String(format: "%+.1f dB", 20 * log10(track.volume))) {
                 Slider(value: mixer(\.volume), in: 0...1.5, onEditingChanged: model.setAdjusting)
@@ -40,7 +40,7 @@ struct TrackHeaderView: View {
         .lineLimit(1).tint(Studio.blue)
         .padding(.horizontal, 16)
         .frame(width: Studio.headerWidth, height: Studio.rowHeight)
-        .background(selected ? Studio.blue.opacity(0.06) : Studio.surface)
+        .background(selected ? Studio.blue.opacity(0.06) : .clear)
         .overlay(alignment: .leading) {
             if selected { Rectangle().fill(Studio.blue).frame(width: 3) }
         }
@@ -68,21 +68,21 @@ struct TrackHeaderView: View {
                 .onExitCommand { name = track.name; renaming = false }
                 .disabled(!model.canEdit)
                 .help("点击修改轨道名称")
-            ToolButton(recording ? "stop.fill" : track.isArmed ? "record.circle.fill" : "record.circle",
+            ToolButton(recording ? "stop.fill" : track.isArmed ? "circle.fill" : "record.circle",
                        recording ? "结束录音" : "录到\(track.name)",
-                       color: track.isArmed || recording ? Studio.record : Studio.secondary) {
+                       color: Studio.secondary, accent: track.isArmed || recording ? .record : nil) {
                 model.record(on: track.id)
             }
             .disabled(!model.canEdit && !recording)
-            toggle("M", "静音", \.isMuted)
-            toggle("S", "独奏", \.isSolo)
+            toggle("M", "静音", \.isMuted, .primary)
+            toggle("S", "独奏", \.isSolo, .solo)
             Button {
                 model.inspectorID = model.inspectorID == track.id ? nil : track.id
             } label: {
                 Text("FX").fontWeight(.semibold).frame(width: 30, height: 28)
-                    .foregroundStyle(model.inspectorID == track.id ? Studio.blue : Studio.secondary)
             }
-            .buttonStyle(StudioButtonStyle()).help("轨道效果")
+            .buttonStyle(StudioButtonStyle(accent: model.inspectorID == track.id ? .primary : nil, ink: Studio.secondary))
+            .help("轨道效果")
             Menu {
                 Button("导入音频…") { model.chooseAudio(for: track.id) }
                 Button("重命名") { renaming = true }
@@ -106,17 +106,17 @@ struct TrackHeaderView: View {
         }
     }
 
-    private func toggle(_ text: String, _ title: String, _ key: WritableKeyPath<Track, Bool>) -> some View {
+    private func toggle(_ text: String, _ title: String, _ key: WritableKeyPath<Track, Bool>,
+                        _ accent: Studio.Accent) -> some View {
         let active = track[keyPath: key]
         return Button {
             model.updateTrack(track.id, mixer: true) { $0[keyPath: key].toggle() }
         } label: {
             Text(text).fontWeight(.semibold)
                 .frame(width: 26, height: 28)
-                .foregroundStyle(active ? Studio.blue : Studio.secondary)
-                .background(active ? Studio.blue.opacity(0.12) : .clear)
         }
-        .buttonStyle(StudioButtonStyle()).help(title).accessibilityLabel(title)
+        .buttonStyle(StudioButtonStyle(accent: active ? accent : nil, ink: Studio.secondary))
+        .help(title).accessibilityLabel(title)
         .accessibilityValue(active ? "开" : "关").disabled(!model.canEdit)
     }
 
@@ -160,7 +160,7 @@ private struct StereoMeter: View {
                 let row = CGRect(x: 0, y: CGFloat(i) * 5, width: size.width, height: 3)
                 context.fill(Path(row), with: .color(Studio.edge))
                 let level = CGRect(x: 0, y: row.minY, width: row.width * fraction, height: row.height)
-                context.fill(Path(level), with: .color(db >= 0 ? Studio.record : color))
+                context.fill(Path(level), with: .color(db >= 0 ? Studio.recordSignal : color))
             }
         }
         .accessibilityLabel("左右声道电平")

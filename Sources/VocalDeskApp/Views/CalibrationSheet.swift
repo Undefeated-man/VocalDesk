@@ -30,26 +30,34 @@ struct CalibrationSheet: View {
                 Text(error).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                Button("取消") {
+                action("取消") {
                     task?.cancel()
                     model.calibrationID = nil
                 }
                 .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button(result == nil ? "开始测量" : "重新测量", action: measure)
+                action(result == nil ? "开始测量" : "重新测量", primary: result == nil, perform: measure)
                     .disabled(running || model.devices?.input == nil || model.devices?.output == nil)
                 if let result {
-                    Button("应用") { model.applyCalibration(result) }.keyboardShortcut(.defaultAction)
+                    action("应用", primary: true) { model.applyCalibration(result) }.keyboardShortcut(.defaultAction)
                 }
             }
         }
         .font(Studio.body).foregroundStyle(Studio.ink).tint(Studio.blue)
         .padding(28).frame(width: 454)
-        .background(Studio.surface.opacity(0.94), in: Studio.panel)
-        .overlay { Studio.panel.strokeBorder(Studio.edge, lineWidth: 0.5) }
+        .studioCard()
         .presentationBackground(.clear)
         .interactiveDismissDisabled(running)
         .onDisappear { task?.cancel() }
+    }
+
+    private func action(_ title: String, primary: Bool = false, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Text(title).fontWeight(primary ? .semibold : .medium)
+                .padding(.horizontal, 16).frame(height: 32)
+        }
+        .buttonStyle(StudioButtonStyle(accent: primary ? .primary : nil))
+        .background(Studio.elevated).clipShape(Capsule())
     }
 
     private func row(_ title: String, _ value: String) -> some View {

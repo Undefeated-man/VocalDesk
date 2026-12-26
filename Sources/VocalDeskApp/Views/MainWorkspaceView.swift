@@ -41,7 +41,7 @@ struct MainWorkspaceView: View {
         }
         .padding(Studio.gap)
         .frame(minWidth: 1110, minHeight: 650)
-        .background(Studio.backdrop)
+        .background { AmbientParticlesView(obscured: presentsOverlay) }
         .font(Studio.body).foregroundStyle(Studio.ink).tint(Studio.blue)
         .blur(radius: presentsOverlay ? 26 : 0)
         .animation(reduced ? nil : .easeOut(duration: 0.2), value: presentsOverlay)
@@ -98,9 +98,9 @@ struct MainWorkspaceView: View {
                         Image(systemName: "align.horizontal.center").padding(5)
                         Text(model.snapEnabled ? "吸附开" : "吸附关").padding(.trailing, 5)
                     }
-                    .foregroundStyle(model.snapEnabled ? Studio.ink : Studio.secondary)
+                    .padding(.horizontal, 5).frame(height: 28)
                 }
-                .buttonStyle(StudioButtonStyle())
+                .buttonStyle(StudioButtonStyle(accent: model.snapEnabled ? .primary : nil, ink: Studio.secondary))
                 .help("吸附到节拍和播放头，按住 Option 临时关闭")
                 Hairline(vertical: true).frame(height: 20)
                 ToolButton("minus.magnifyingglass", "缩小时间线") { model.setZoom(model.zoom - 0.5) }
@@ -133,7 +133,7 @@ struct MainWorkspaceView: View {
                 ProgressView().controlSize(.small)
                 Text(busy)
             } else if let recording = recordingStatus {
-                Image(systemName: recording.icon).foregroundStyle(Studio.record).padding(4)
+                Image(systemName: recording.icon).foregroundStyle(Studio.recordSignal).padding(4)
                 Text("正在录制  \(recording.name)")
             } else if let message = model.message {
                 Text(message)
@@ -152,7 +152,7 @@ struct MainWorkspaceView: View {
             Button("回环校准") {
                 if let id = model.armedTrack?.id { model.showCalibration(on: id) }
             }
-            .buttonStyle(.plain).disabled(model.armedTrack == nil || !model.canEdit)
+            .buttonStyle(StudioButtonStyle(ink: Studio.blue)).disabled(model.armedTrack == nil || !model.canEdit)
         }
         .lineLimit(1).foregroundStyle(Studio.secondary)
         .padding(.horizontal, 20).frame(height: 46)

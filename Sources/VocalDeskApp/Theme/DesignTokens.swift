@@ -29,18 +29,38 @@ enum Studio {
     static let mist = Color(day: 0xF4F5F7, night: 0x1D2535)
     static let surface = Color(day: 0xFFFFFF, night: 0x1D2535)
     static let elevated = Color(day: 0xF4F5F7, night: 0x232E42)
-    static let backdrop = Color(day: 0xF4F5F7, night: 0x141923)
-    static let ink = Color(day: 0x16181D, night: 0xDCE0E6)
-    static let secondary = Color(day: 0x525866, night: 0x9AA4B5)
-    static let edge = Color(day: 0x16181D, night: 0xDCE0E6).opacity(0.14)
-    static let record = Color(day: 0xD64545, night: 0xE05A5A)
-    static let blue = Color(day: 0x3B6FD8, night: 0x91B6FA)
+    static let backdrop = LinearGradient(
+        colors: [Color(day: 0xF7F8FA, night: 0x101520), Color(day: 0xF0F2F6, night: 0x161E2E)],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+    )
+    static let ink = Color(day: 0x16181D, night: 0xEDF1F7)
+    static let secondary = Color(day: 0x525866, night: 0xA8B3C5)
+    static let edge = ink.opacity(0.14)
+    static let disabledOpacity = 0.42
+    static let record = Color(day: 0xD64545, night: 0xCF3E3E)
+    static let recordSignal = Color(day: 0xBA3636, night: 0xFF8888)
+    static let blue = Color(day: 0x315FBF, night: 0x91B6FA)
     // AppKit keeps segmented-control selection text white in both appearances.
     static let selectedSegment = Color(day: 0x345EAE, night: 0x3C63AB)
     static let backing = Color(day: 0x4A6B6E, night: 0xBACBD7)
     static let vocal = Color(day: 0xB86B35, night: 0xE9B379)
-    static let recordInk = Color(day: 0xFFFFFF, night: 0x141923)
+    static let recordInk = Color.white
+    static let onAccent = Color.white
+
+    struct Accent {
+        let fill: Color
+        var ink = Studio.onAccent
+
+        static let primary = Accent(fill: Studio.selectedSegment)
+        static let solo = Accent(fill: Color(day: 0x995509, night: 0xA25B0F))
+        // The base vermilion gives white only 4.38:1 / 4.76:1. Deepen just the button fill.
+        static let record = Accent(fill: Studio.record.mix(with: .black, by: 0.04, in: .device),
+                                   ink: Studio.recordInk)
+        static let disabled = Accent(fill: Color(day: 0x656E7D, night: 0x566378))
+    }
+
     static let gap: CGFloat = 15
+    static let transportHeight: CGFloat = 70
     static let panel = RoundedRectangle(cornerRadius: 28, style: .continuous)
     static let headerWidth: CGFloat = 292
     static let rowHeight: CGFloat = 164
@@ -69,8 +89,9 @@ struct Hairline: View {
 
 private struct StudioCard: ViewModifier {
     @Environment(\.displayScale) private var scale
+    @Environment(\.accessibilityReduceTransparency) private var opaque
     func body(content: Content) -> some View {
-        content.background(Studio.surface)
+        content.background(Studio.surface.opacity(opaque ? 1 : 0.91))
             .clipShape(Studio.panel)
             .overlay { Studio.panel.strokeBorder(Studio.edge, lineWidth: 1 / scale).allowsHitTesting(false) }
     }
@@ -82,12 +103,27 @@ extension View {
 
 /// A shared hit area keeps controls aligned even when their symbol changes.
 struct StudioButtonStyle: ButtonStyle {
+    var accent: Studio.Accent? = nil
+    var ink: Color = Studio.ink
+    @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var hovered = false
+
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        let feedback = enabled ? (configuration.isPressed ? 0.11 : hovered ? 0.06 : 0) : 0
+        return configuration.label
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(accent?.ink ?? ink)
+            .opacity(enabled || accent != nil ? 1 : Studio.disabledOpacity)
             .contentShape(Rectangle())
-            .background(Studio.ink.opacity(configuration.isPressed ? 0.11 : hovered ? 0.06 : 0))
+            .background {
+                if let accent {
+                    Capsule().fill(enabled ? accent.fill : Studio.Accent.disabled.fill)
+                        .overlay { Capsule().fill(.black.opacity(feedback)) }
+                } else {
+                    Studio.ink.opacity(feedback)
+                }
+            }
             .scaleEffect(configuration.isPressed && !reduced ? 0.985 : 1)
             .onHover { hovered = $0 }
             .animation(reduced ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
@@ -97,14 +133,16 @@ struct StudioButtonStyle: ButtonStyle {
 struct ToolButton: View {
     let symbol: String
     let title: String
-    var color: Color = Studio.ink
+    let color: Color
+    let accent: Studio.Accent?
     var action: () -> Void
-    @Environment(\.isEnabled) private var enabled
 
-    init(_ symbol: String, _ title: String, color: Color = Studio.ink, action: @escaping () -> Void) {
+    init(_ symbol: String, _ title: String, color: Color = Studio.ink,
+         accent: Studio.Accent? = nil, action: @escaping () -> Void) {
         self.symbol = symbol
         self.title = title
         self.color = color
+        self.accent = accent
         self.action = action
     }
 
@@ -112,9 +150,8 @@ struct ToolButton: View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 15, weight: .medium))
                 .frame(width: 20, height: 20).padding(5)
-                .foregroundStyle(color.opacity(enabled ? 1 : 0.35))
         }
-        .buttonStyle(StudioButtonStyle())
+        .buttonStyle(StudioButtonStyle(accent: accent, ink: color))
         .accessibilityLabel(title).help(title)
     }
 }

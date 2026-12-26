@@ -51,7 +51,7 @@ struct VocalFXDrawerView: View {
                 }
                 Spacer()
                 Button("还原") { model.restorePreset(on: track.id) }
-                    .buttonStyle(.plain).foregroundStyle(Studio.blue)
+                    .buttonStyle(StudioButtonStyle(ink: Studio.blue))
                     .disabled(fx.presetID != .custom)
                     .help("还原到修改前的预设")
             }
@@ -65,11 +65,10 @@ struct VocalFXDrawerView: View {
                         Text(preset.name)
                             .fontWeight(active ? .semibold : .medium)
                             .frame(maxWidth: .infinity, minHeight: 30)
-                            .foregroundStyle(active ? Studio.canvas : Studio.ink)
-                            .background(active ? Studio.ink : Studio.elevated)
-                            .overlay { if modified { Capsule().strokeBorder(Studio.blue, lineWidth: 1) } }
                     }
-                    .buttonStyle(StudioButtonStyle()).clipShape(Capsule())
+                    .buttonStyle(StudioButtonStyle(accent: active ? .primary : nil))
+                    .background(Studio.elevated).clipShape(Capsule())
+                    .overlay { if modified { Capsule().strokeBorder(Studio.blue, lineWidth: 1).allowsHitTesting(false) } }
                     .accessibilityValue(active ? "已选中" : modified ? "已修改" : "")
                 }
             }
@@ -142,6 +141,7 @@ private struct FXSwitch: View {
             Text(title).font(Studio.title)
             Spacer()
             Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                .tint(Studio.Accent.primary.fill)
         }
     }
 }
@@ -206,7 +206,7 @@ private struct EQEditor: View {
                 .labelsHidden().frame(width: 106)
                 Spacer()
                 Toggle("启用本段", isOn: $bands[selected].isEnabled)
-                    .toggleStyle(.switch).controlSize(.small)
+                    .toggleStyle(.switch).controlSize(.small).tint(Studio.Accent.primary.fill)
                     .accessibilityLabel("启用\(Self.names[selected])频段")
             }
             FXSlider(title: "频率", value: logFrequency, range: 0...1,

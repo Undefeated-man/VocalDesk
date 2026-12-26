@@ -19,7 +19,7 @@ struct TransportBarView: View {
             transport
             Text(Studio.timecode(model.playhead))
                 .font(.system(size: 20, weight: .medium)).monospacedDigit()
-                .foregroundStyle(recording ? Studio.record : Studio.ink)
+                .foregroundStyle(recording ? Studio.recordSignal : Studio.ink)
                 .frame(minWidth: 111, alignment: .leading)
             divider
             tempo.fixedSize(horizontal: true, vertical: false)
@@ -60,7 +60,7 @@ struct TransportBarView: View {
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("外观")
         }
         .lineLimit(1)
-        .padding(.horizontal, 18).frame(height: 70)
+        .padding(.horizontal, 18).frame(height: Studio.transportHeight)
         .studioCard()
     }
 
@@ -68,8 +68,9 @@ struct TransportBarView: View {
 
     private var transport: some View {
         HStack(spacing: 4) {
-            ToolButton(model.playing && !recording ? "pause.fill" : "play.fill",
-                       model.playing ? "暂停" : "播放", action: model.togglePlayback)
+            let playing = model.playing && !recording
+            ToolButton(playing ? "pause.fill" : "play.fill", playing ? "暂停" : "播放",
+                       accent: playing ? .primary : nil, action: model.togglePlayback)
                 .disabled(!model.canEdit)
             ToolButton("stop.fill", "停止并返回起点", action: model.stop)
                 .disabled(!model.canStop)
@@ -79,10 +80,8 @@ struct TransportBarView: View {
                     Text(recording ? "停止" : "录制").font(Studio.title)
                 }
                 .frame(width: 86, height: 38)
-                .foregroundStyle(Studio.recordInk)
-                .background(Studio.record, in: Capsule(style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(StudioButtonStyle(accent: .record))
             .disabled(!recording && (!model.canEdit || model.armedTrack == nil))
             .help(recording ? "结束录音" : "录到\(model.armedTrack?.name ?? "所选轨道")")
         }
@@ -111,7 +110,7 @@ struct TransportBarView: View {
             }), in: 40...240)
             .labelsHidden().controlSize(.small)
             ToolButton(model.project.isMetronomeEnabled ? "metronome.fill" : "metronome",
-                       "节拍器", color: model.project.isMetronomeEnabled ? Studio.blue : Studio.ink) {
+                       "节拍器", accent: model.project.isMetronomeEnabled ? .primary : nil) {
                 model.edit { $0.isMetronomeEnabled.toggle() }
             }
             Menu {
