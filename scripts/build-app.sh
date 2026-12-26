@@ -1,14 +1,19 @@
 #!/bin/bash
 set -euo pipefail
 
-usage() { printf 'Usage: %s [--release|--debug] [--private] [--out PATH.app]\n' "$0"; }
+usage() { printf 'Usage: %s [--release|--debug] [--private] [--version X.Y.Z] [--out PATH.app]\n' "$0"; }
 configuration=release
+version=0.4.0
 private=0
 target=""
 while (( $# )); do
     case "$1" in
         --release|--debug) configuration="${1#--}" ;;
         --private) private=1 ;;
+        --version)
+            if [[ $# -lt 2 || ! "$2" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then usage >&2; exit 2; fi
+            version="${2#v}"
+            shift ;;
         --out)
             if [[ $# -lt 2 || "$2" != *.app || "$2" == -* ]]; then usage >&2; exit 2; fi
             target="$2"
@@ -75,7 +80,6 @@ cat > "$contents/Info.plist" <<'PLIST'
     <key>CFBundleIconFile</key><string>AppIcon.icns</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.4.0</string>
     <key>CFBundleVersion</key><string>4</string>
     <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
@@ -107,6 +111,7 @@ cat > "$contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+plutil -insert CFBundleShortVersionString -string "$version" "$contents/Info.plist"
 if [[ "$private" == 1 ]]; then
     plutil -insert NSAudioCaptureUsageDescription -string "VocalDesk 需要录制所选音源的声音，用于制作伴奏轨。" "$contents/Info.plist"
 fi

@@ -10,14 +10,18 @@ public final class RenderSnapshot: Sendable {
     fileprivate let tracks: [PreparedTrack]
     fileprivate let index: [UUID: Int]
 
-    public var reverbTailFrames: Int64 {
-        let audible = tracks.indices.contains { i in
+    /// Live transport allowance. Offline rendering measures the actual decay.
+    public var reverbTailFrames: Int64 { hasAudibleReverb ? Int64(2 * Project.renderSampleRate) : 0 }
+
+    var hasAudibleReverb: Bool {
+        tracks.indices.contains { i in
             let track = tracks[i]
-            return (track.leftGain != 0 || track.rightGain != 0) && (track.clips.last?.maxEnd ?? 0) > 0
+            return track.fader.volume > 0 && (track.clips.last?.maxEnd ?? 0) > 0
                 && project.tracks[i].fxState.reverb.isAudible
         }
-        return audible ? Int64(2 * Project.renderSampleRate) : 0
     }
+
+    func fader(at index: Int) -> TrackFader { tracks[index].fader }
 
     public init(project: Project, sources: [UUID: StereoBuffer]) {
         self.project = project
@@ -120,19 +124,30 @@ private struct PreparedClip: Sendable {
     }
 }
 
+struct TrackFader: Sendable {
+    let muted: Bool
+    let volume: Float
+    let pan: Float
+
+    init(_ track: Track, solo: Bool) {
+        muted = track.isMuted || (solo && !track.isSolo)
+        volume = muted ? 0 : track.volume
+        pan = track.pan
+    }
+
+    var leftGain: Float { volume * (1 - max(0, pan)) }
+    var rightGain: Float { volume * (1 + min(0, pan)) }
+}
+
 private struct PreparedTrack: Sendable {
     let clips: [PreparedClip]
     let gate: NoiseGateDSP.Parameters
-    let leftGain: Float
-    let rightGain: Float
+    let fader: TrackFader
 
     init(_ track: Track, solo: Bool, clips: [PreparedClip]) {
         self.clips = clips
         gate = NoiseGateDSP.Parameters(track.fxState.gate)
-        let volume = track.isMuted || (solo && !track.isSolo) ? 0 : min(1.5, max(0, track.volume))
-        let balance = min(1, max(-1, track.pan))
-        leftGain = volume * (1 - max(0, balance))
-        rightGain = volume * (1 + min(0, balance))
+        fader = TrackFader(track, solo: solo)
     }
 
     init(_ track: Track, solo: Bool, sources: [UUID: StereoBuffer]) {
@@ -164,8 +179,9 @@ private struct PreparedTrack: Sendable {
         self.init(track, solo: solo, clips: sorted)
     }
 
-    func add(start: Int64, end: Int64, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>) {
-        guard leftGain != 0 || rightGain != 0 else { return }
+    func add(start: Int64, end: Int64, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
+             leftGain: Float = 1, rightGain: Float = 1) {
+        guard !fader.muted else { return }
         // Binary search prefix maxima so a long clip starting before the block
         // cannot be skipped when other clips have already ended.
         var first = 0
@@ -222,7 +238,7 @@ public final class TimelineRenderer: Sendable {
     }
 
     /// All entry points overwrite two non-overlapping buffers of at least frameCount samples.
-    /// A count-in silences program audio until the requested take, even mid-block.
+    /// Track reads are pre-fader. Mute, solo and count-in still silence the source.
     public func renderTrack(
         id: UUID, startFrame: Int64, frameCount: Int,
         left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, countInTo: Int64? = nil
@@ -238,7 +254,7 @@ public final class TimelineRenderer: Sendable {
         render(.track(id, gate), startFrame, frameCount, left, right, countInTo)
     }
 
-    /// Live monitor mix. Offline graphs pull individual tracks only.
+    /// Direct mix with inserts bypassed. Both playback graphs pull pre-fader tracks instead.
     public func renderMix(
         startFrame: Int64, frameCount: Int,
         left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
@@ -280,7 +296,8 @@ public final class TimelineRenderer: Sendable {
         case .mix(let includeMetronome):
             if start < end {
                 for track in state.tracks {
-                    track.add(start: start, end: end, left: left + skip, right: right + skip)
+                    track.add(start: start, end: end, left: left + skip, right: right + skip,
+                              leftGain: track.fader.leftGain, rightGain: track.fader.rightGain)
                 }
             }
             if !includeMetronome { return }

@@ -8,6 +8,13 @@ struct MainWorkspaceView: View {
     @AppStorage("inspectorWidth") private var inspectorWidth = 352.0
     @GestureState private var widthDelta = 0.0
 
+    private var presentsOverlay: Bool {
+        #if ENABLE_SYSTEM_AUDIO_CAPTURE
+        if model.capture.isPresented { return true }
+        #endif
+        return model.calibrationID != nil
+    }
+
     var body: some View {
         VStack(spacing: Studio.gap) {
             TransportBarView(model: model, appearance: $appearance)
@@ -36,9 +43,8 @@ struct MainWorkspaceView: View {
         .frame(minWidth: 1110, minHeight: 650)
         .background(Studio.backdrop)
         .font(Studio.body).foregroundStyle(Studio.ink).tint(Studio.blue)
-        .blur(radius: model.calibrationID != nil || model.capture.isPresented ? 26 : 0)
-        .animation(reduced ? nil : .easeOut(duration: 0.2), value: model.capture.isPresented)
-        .animation(reduced ? nil : .easeOut(duration: 0.2), value: model.calibrationID != nil)
+        .blur(radius: presentsOverlay ? 26 : 0)
+        .animation(reduced ? nil : .easeOut(duration: 0.2), value: presentsOverlay)
         .sheet(isPresented: Binding(get: { model.calibrationID != nil }, set: { if !$0 { model.calibrationID = nil } })) {
             CalibrationSheet(model: model).preferredColorScheme(appearance.scheme)
         }
@@ -51,12 +57,14 @@ struct MainWorkspaceView: View {
                 try? await Task.sleep(for: .seconds(2))
             }
         }
+        #if ENABLE_SYSTEM_AUDIO_CAPTURE
         .task(id: model.capture.isRecording) {
             while model.capture.isRecording && !Task.isCancelled {
                 model.updateCapture()
                 try? await Task.sleep(for: .milliseconds(40))
             }
         }
+        #endif
         .task(id: model.playing) {
             while model.playing && !Task.isCancelled {
                 model.updateTransport()
@@ -111,17 +119,22 @@ struct MainWorkspaceView: View {
         .studioCard()
     }
 
+    private var recordingStatus: (icon: String, name: String)? {
+        #if ENABLE_SYSTEM_AUDIO_CAPTURE
+        if let active = model.capture.active { return ("waveform", active.option.target.displayName) }
+        #endif
+        guard let take = model.take else { return nil }
+        return ("mic.fill", model.track(take.trackID)?.name ?? "")
+    }
+
     private var status: some View {
         HStack(spacing: 7) {
             if let busy = model.busy {
                 ProgressView().controlSize(.small)
                 Text(busy)
-            } else if let active = model.capture.active {
-                Image(systemName: "waveform").foregroundStyle(Studio.record).padding(4)
-                Text("正在录制  \(active.option.target.displayName)")
-            } else if let active = model.take {
-                Image(systemName: "mic.fill").foregroundStyle(Studio.record).padding(4)
-                Text("正在录制  \(model.track(active.trackID)?.name ?? "")")
+            } else if let recording = recordingStatus {
+                Image(systemName: recording.icon).foregroundStyle(Studio.record).padding(4)
+                Text("正在录制  \(recording.name)")
             } else if let message = model.message {
                 Text(message)
                 ToolButton("xmark", "隐藏提示", color: Studio.secondary) { model.message = nil }

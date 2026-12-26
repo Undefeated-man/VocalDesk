@@ -186,22 +186,28 @@ final class VocalFXChain {
     private let reverb = AVAudioUnitReverb()
     private let brightness = AVAudioUnitEQ(numberOfBands: 1)
     private let wet = AVAudioMixerNode()
+    private let sum = AVAudioMixerNode()
+    private let boost = AVAudioUnitEQ(numberOfBands: 1)
     private var current: VocalFXState?
 
     func attach(to engine: AVAudioEngine, source: AVAudioSourceNode, state: VocalFXState) throws {
-        let nodes: [AVAudioNode] = [source, eq, compressor, dry, delay, reverb, brightness, wet, output]
+        let nodes: [AVAudioNode] = [source, eq, compressor, dry, delay, reverb, brightness, wet, sum, boost, output]
         for node in nodes { engine.attach(node) }
         try engine.connectProject(source, to: eq)
         try engine.connectProject(eq, to: compressor)
         let paths = [AVAudioConnectionPoint(node: dry, bus: 0), AVAudioConnectionPoint(node: delay, bus: 0)]
         try engine.connectProject(compressor, to: paths)
-        try engine.connectProject(dry, to: output)
+        try engine.connectProject(dry, to: sum)
         try engine.connectProject(delay, to: reverb)
         try engine.connectProject(reverb, to: brightness)
         try engine.connectProject(brightness, to: wet)
-        try engine.connectProject(wet, to: output)
+        try engine.connectProject(wet, to: sum)
+        try engine.connectProject(sum, to: boost)
+        try engine.connectProject(boost, to: output)
         try engine.connectProject(output, to: engine.mainMixerNode)
 
+        boost.bands[0].bypass = true
+        boost.bypass = true
         delay.feedback = 0
         delay.wetDryMix = 100
         delay.lowPassCutoff = 20_000
@@ -212,6 +218,18 @@ final class VocalFXChain {
         // Disable the AU's default expander. The stereo-linked gate is the only noise control.
         try setDynamics(kDynamicsProcessorParam_ExpansionRatio, 1)
         try update(state)
+    }
+
+    /// The sum's mixing controls target the input of our fixed stereo output mixer.
+    /// The main mixer can reset initial pan during setup, and outputVolume ramps
+    /// over a whole render block. Keep gain above unity on the flat post-FX EQ.
+    func setFader(_ fader: TrackFader) {
+        let volume = min(1, fader.volume)
+        let gain = 20 * log10(max(1, fader.volume))
+        if boost.globalGain != gain { boost.globalGain = gain }
+        if boost.bypass != (gain == 0) { boost.bypass = gain == 0 }
+        if sum.volume != volume { sum.volume = volume }
+        if sum.pan != fader.pan { sum.pan = fader.pan }
     }
 
     func update(_ state: VocalFXState) throws {

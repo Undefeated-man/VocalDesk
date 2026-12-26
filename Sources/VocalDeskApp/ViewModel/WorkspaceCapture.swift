@@ -1,3 +1,4 @@
+#if ENABLE_SYSTEM_AUDIO_CAPTURE
 import Foundation
 import Observation
 import VocalDeskCore
@@ -120,3 +121,4 @@ extension WorkspaceViewModel {
         }
     }
 }
+#endif

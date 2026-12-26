@@ -1,3 +1,4 @@
+#if ENABLE_SYSTEM_AUDIO_CAPTURE
 import AVFAudio
 import Foundation
 import Testing
@@ -125,3 +126,4 @@ struct WorkspaceCaptureTests {
         #expect(model.capture.isPresented && model.capture.status.permissionNotice != nil)
     }
 }
+#endif

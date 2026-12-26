@@ -1,7 +1,63 @@
 import AVFAudio
 import Foundation
 import Testing
-import VocalDeskCore
+@testable import VocalDeskCore
+
+@Test func automaticTailWaitsForBothChannelsAndFadesTheLastTenMilliseconds() throws {
+    let id = UUID()
+    let track = Track(name: "Wet", clips: [Clip(sourceID: id, lengthFrames: 1)],
+                      fxState: VocalFXPreset.bathroom.state)
+    let plan = snapshot([track], [id: StereoBuffer(mono: [1])])
+    var tail = try ExportTail(snapshot: plan)
+    let buffer = try ProjectPCM.makeBuffer()
+    let channels = try #require(buffer.floatChannelData)
+    let count = Int(buffer.frameCapacity)
+    buffer.frameLength = buffer.frameCapacity
+    let quiet: Float = 0.00003   // -90.46 dBFS
+    channels[0].update(repeating: quiet, count: count)
+    channels[1].update(repeating: quiet, count: count)
+    tail.process(buffer) // A quiet block during pre-delay must not end the tail.
+    channels[1][0] = 0.000032   // -89.90 dBFS, right only
+    for _ in 0..<24 { tail.process(buffer) }
+    #expect(tail.remaining == 384_000 - 25 * Int64(count))
+    channels[1][0] = quiet
+    tail.process(buffer)
+    #expect(tail.remaining > 0)
+    tail.process(buffer)
+    #expect(tail.remaining == 0)
+    #expect(channels[0][count - 480] == quiet)
+    #expect(channels[0][count - 479] < quiet)
+    #expect(abs(channels[1][count - 240] / quiet - 0.5) < 0.002)
+    #expect(channels[0][count - 1] == 0 && channels[1][count - 1] == 0)
+}
+
+@Test func sustainedTailStopsAtEightSecondsAndExplicitTailKeepsItsLength() throws {
+    let id = UUID()
+    let track = Track(name: "Wet", clips: [Clip(sourceID: id, lengthFrames: 1)],
+                      fxState: VocalFXPreset.ktv.state)
+    let plan = snapshot([track], [id: StereoBuffer(mono: [1])])
+    let buffer = try ProjectPCM.makeBuffer()
+    let channels = try #require(buffer.floatChannelData)
+    for requested: Int64? in [nil, 12_411, 0] {
+        var tail = try ExportTail(snapshot: plan, requested: requested)
+        let length = requested ?? 384_000
+        var written: Int64 = 0
+        while tail.remaining > 0 {
+            buffer.frameLength = AVAudioFrameCount(min(Int64(buffer.frameCapacity), tail.remaining))
+            let count = Int(buffer.frameLength)
+            let level: Float = requested == nil ? 0.1 : 0.00001
+            channels[0].update(repeating: level, count: count)
+            channels[1].update(repeating: level, count: count)
+            tail.process(buffer)
+            written += Int64(count)
+            if written == 12_288 && requested != nil {
+                #expect(channels[0][count - 1] > 0 && channels[0][count - 1] < level)
+            }
+            if tail.remaining == 0 { #expect(channels[0][count - 1] == 0) }
+        }
+        #expect(written == length)
+    }
+}
 
 @MainActor @Suite(.serialized)
 struct OfflineExporterTests {
@@ -32,7 +88,7 @@ struct OfflineExporterTests {
             ], volume: 0.75, pan: -0.4)
             let vocal = Track(name: "Vocal", clips: [
                 Clip(sourceID: id, lengthFrames: 8300, timelineStartFrame: 181, gain: 0.7),
-            ], pan: 0.2, latencyOffsetMs: -2)
+            ], volume: 1.25, pan: 0.2, latencyOffsetMs: -2)
             let plan = snapshot([backing, vocal], [id: source])
             let url = directory.appendingPathComponent("null.wav")
             let written = try OfflineExporter().export(snapshot: plan, to: url)
@@ -81,9 +137,11 @@ struct OfflineExporterTests {
                               fxState: VocalFXState(reverb: .init(mix: 0.7)))
             let url = directory.appendingPathComponent("reverb.wav")
             let count = try OfflineExporter().export(snapshot: snapshot([track], [id: source]), to: url)
-            #expect(count == 96_064)
+            #expect(count > 64 && count <= 384_064)
             let result = try AudioImporter().readCache(at: url)
+            #expect(Int64(result.frameCount) == count)
             #expect(result.left.dropFirst(64).contains { abs($0) > 0.00001 })
+            #expect(result.left.last == 0 && result.right.last == 0)
         }
     }
 

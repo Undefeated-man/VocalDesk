@@ -30,24 +30,20 @@ public struct TrackBounce: Sendable {
 public struct OfflineExporter: Sendable {
     public init() {}
 
-    /// Render from project zero. A wet mix defaults to a two-second reverb tail.
-    /// The return value includes the tail, in 48 kHz frames.
+    /// Render from project zero through the measured decay, or an explicit tail.
+    /// Returns the actual number of 48 kHz frames written, including the tail.
     @discardableResult
     public func export(snapshot: RenderSnapshot, to url: URL, format: ExportFormat? = nil,
                        tailFrames: Int64? = nil) throws -> Int64 {
         guard let container = ExportFormat(rawValue: url.pathExtension.lowercased()),
               format == nil || format == container else { throw AudioError.unsupportedFormat }
-        let tail = tailFrames ?? snapshot.reverbTailFrames
-        guard tail >= 0, snapshot.endFrame > 0, snapshot.endFrame <= Int64.max - tail else {
-            throw AudioError.invalidRange
-        }
-        let length = snapshot.endFrame + tail
+        let tail = try ExportTail(snapshot: snapshot, requested: tailFrames)
         let manager = FileManager.default
         let directory = url.deletingLastPathComponent()
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)
         let staging = directory.appendingPathComponent(".\(UUID().uuidString).\(container.rawValue)")
         defer { try? manager.removeItem(at: staging) }
-        try write(snapshot: snapshot, tail: tail, to: staging, format: container, limitPeaks: true)
+        let length = try write(snapshot: snapshot, tail: tail, to: staging, format: container, limitPeaks: true)
         if manager.fileExists(atPath: url.path) {
             _ = try manager.replaceItemAt(url, withItemAt: staging)
         } else {
@@ -75,12 +71,12 @@ public struct OfflineExporter: Sendable {
                          fxState: includeEffects ? track.fxState : .init())
         let plan = RenderSnapshot(project: Project(tracks: [stem]), sources: snapshot.sources)
         guard plan.endFrame > 0 else { throw AudioError.emptyAudio }
-        guard plan.endFrame <= Int64.max - plan.reverbTailFrames else { throw AudioError.invalidRange }
+        let tail = try ExportTail(snapshot: plan)
         try FileManager.default.createDirectory(at: audioFolder, withIntermediateDirectories: true)
         let assetID = UUID()
         let url = audioFolder.appendingPathComponent(assetID.uuidString + ".wav")
         do {
-            try write(snapshot: plan, tail: plan.reverbTailFrames, to: url, format: .wav, limitPeaks: false)
+            _ = try write(snapshot: plan, tail: tail, to: url, format: .wav, limitPeaks: false)
             let buffer = try AudioImporter().readCache(at: url)
             let audio = ImportedAudio(
                 id: assetID, originalName: track.name + ".wav", file: url, buffer: buffer)
@@ -93,8 +89,8 @@ public struct OfflineExporter: Sendable {
         }
     }
 
-    private func write(snapshot: RenderSnapshot, tail: Int64, to url: URL,
-                       format: ExportFormat, limitPeaks: Bool) throws {
+    private func write(snapshot: RenderSnapshot, tail: ExportTail, to url: URL,
+                       format: ExportFormat, limitPeaks: Bool) throws -> Int64 {
         let graph = try PlaybackGraph(snapshot: snapshot, start: 0, offline: true)
         let engine = graph.engine
         let output = try ProjectPCM.makeBuffer(format: engine.manualRenderingFormat)
@@ -106,28 +102,22 @@ public struct OfflineExporter: Sendable {
         engine.prepare()
         try engine.start()
         var limiter = PeakLimiter()
-        var remaining = snapshot.endFrame + tail
-        // A cathedral can still be ringing after two seconds. Fade only the tail's
-        // last 50 ms, never a source sample, even across a partial final render block.
-        let fade = min(tail, Int64(0.05 * Project.renderSampleRate))
+        var tail = tail
+        var written: Int64 = 0
         var retries = 0
-        while remaining > 0 {
+        while written < snapshot.endFrame || tail.remaining > 0 {
+            // Split at the exact project end so a short last clip never enters the fade.
+            let inTail = written >= snapshot.endFrame
+            let remaining = inTail ? tail.remaining : snapshot.endFrame - written
             let request = AVAudioFrameCount(min(remaining, Int64(output.frameCapacity)))
             switch try engine.renderOffline(request, to: output) {
             case .success:
                 guard output.frameLength > 0, output.frameLength <= request else { throw AudioError.renderFailed }
                 retries = 0
                 if limitPeaks { limiter.process(output) }
-                let first = max(0, remaining - fade)
-                if first < Int64(output.frameLength), let channels = output.floatChannelData {
-                    for i in Int(first)..<Int(output.frameLength) {
-                        let gain = Float(remaining - Int64(i) - 1) / Float(fade)
-                        channels[0][i] *= gain
-                        channels[1][i] *= gain
-                    }
-                }
+                if inTail { tail.process(output) }
                 try file.write(from: output)
-                remaining -= Int64(output.frameLength)
+                written += Int64(output.frameLength)
             case .cannotDoInCurrentContext where retries < 16:
                 retries += 1
                 Thread.sleep(forTimeInterval: 0.001)
@@ -135,6 +125,51 @@ public struct OfflineExporter: Sendable {
                 throw AudioError.renderFailed
             }
         }
+        return written
+    }
+}
+
+struct ExportTail {
+    private static let silence: Float = pow(10, -90 / 20.0)
+    private let automatic: Bool
+    private let fade: Int64
+    private var quietFrames: Int64 = 0
+    private(set) var remaining: Int64
+
+    init(snapshot: RenderSnapshot, requested: Int64? = nil) throws {
+        automatic = requested == nil
+        remaining = requested ?? (snapshot.hasAudibleReverb ? Int64(8 * Project.renderSampleRate) : 0)
+        guard remaining >= 0, snapshot.endFrame > 0, snapshot.endFrame <= Int64.max - remaining else {
+            throw AudioError.invalidRange
+        }
+        fade = min(remaining, Int64(0.010 * Project.renderSampleRate))
+    }
+
+    mutating func process(_ block: AVAudioPCMBuffer) {
+        let channels = block.floatChannelData!
+        let frames = Int64(block.frameLength)
+        if automatic {
+            let quiet = (0..<Int(frames)).allSatisfy {
+                max(abs(channels[0][$0]), abs(channels[1][$0])) < Self.silence
+            }
+            // Require two blocks of quiet to cover pre-delay and sparse early reflections.
+            quietFrames = quiet ? quietFrames + frames : 0
+            if quietFrames >= 2 * Int64(ProjectPCM.blockSize) {
+                remaining = min(remaining, max(frames, fade))
+            }
+        }
+
+        // Smoothstep from unity to exact zero, including a fade split across blocks.
+        let first = max(0, remaining - fade)
+        if first < frames {
+            for i in Int(first)..<Int(frames) {
+                let t = Float(remaining - Int64(i) - 1) / Float(max(1, fade - 1))
+                let gain = t * t * (3 - 2 * t)
+                channels[0][i] *= gain
+                channels[1][i] *= gain
+            }
+        }
+        remaining -= frames
     }
 }
 

@@ -1,3 +1,4 @@
+#if ENABLE_SYSTEM_AUDIO_CAPTURE
 import SwiftUI
 import VocalDeskCore
 
@@ -137,3 +138,4 @@ private struct CapturePopover: View {
         .disabled(!ready).opacity(ready ? 1 : 0.55)
     }
 }
+#endif

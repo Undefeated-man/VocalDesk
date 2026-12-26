@@ -35,7 +35,7 @@ extension WorkspaceViewModel {
         devices = graph?.deviceSelection
         switch event {
         case .playbackFailed(let error):
-            if take == nil && !capture.isRecording { stop() }
+            if !isRecording { stop() }
             report(error)
         case .recordingInterrupted(let url, let error):
             guard take?.url == url else { return }
@@ -98,7 +98,9 @@ extension WorkspaceViewModel {
     }
 
     func stop() {
+        #if ENABLE_SYSTEM_AUDIO_CAPTURE
         if capture.isRecording { finishCapture(); return }
+        #endif
         if take != nil { finishTake(); return }
         graph?.stop()
         playhead = 0

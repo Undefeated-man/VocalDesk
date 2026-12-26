@@ -94,7 +94,9 @@ struct WorkspaceTests {
         #expect(model.project.tracks.map(\.name) == ["伴奏", "人声 1"])
         let vocal = try #require(model.armedTrack)
         #expect(vocal.name == "人声 1")
+        #if ENABLE_SYSTEM_AUDIO_CAPTURE
         #expect(model.captureProviders.isEmpty)
+        #endif
         model.setAdjusting(true)
         for value: Float in [0.9, 0.7, 0.35] {
             model.updateTrack(vocal.id, mixer: true) { $0.volume = value }

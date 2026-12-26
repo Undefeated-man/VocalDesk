@@ -5,7 +5,7 @@ export LC_ALL=C
 if [[ $# -gt 1 ]]; then printf 'Usage: %s [PATH.app]\n' "$0" >&2; exit 2; fi
 app="${1:-$(dirname "$0")/../dist/VocalDesk.app}"
 plist="$app/Contents/Info.plist"
-forbidden='AudioHardwareCreateProcessTap|CATapDescription|ProcessTap|NSAudioCapture|SystemAudioCapture|ProcessAudioScanner|SilenceTrimmer'
+forbidden='AudioHardwareCreateProcessTap|CATapDescription|ProcessTap|NSAudioCapture|SystemAudioCapture|ProcessAudioScanner|SilenceTrimmer|CaptureSession|CapturePopover|CaptureButton|startCapture'
 fail() { printf 'Release audit failed: %s\n' "$*" >&2; exit 1; }
 [[ -d "$app/Contents" && -f "$plist" ]] || fail "invalid bundle: $app"
 name="$(plutil -extract CFBundleExecutable raw -o - "$plist")" || fail "invalid executable name"

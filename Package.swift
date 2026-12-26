@@ -9,8 +9,6 @@ var targets: [Target] = [
     .target(name: "VocalDeskCore", swiftSettings: [.swiftLanguageMode(.v5)]),
     .executableTarget(name: "VocalDeskAuditCLI", dependencies: ["VocalDeskCore"]),
     .testTarget(name: "VocalDeskCoreTests", dependencies: ["VocalDeskCore"]),
-    .testTarget(name: "VocalDeskAppTests", dependencies: ["VocalDeskApp", "VocalDeskCore"],
-                swiftSettings: [.swiftLanguageMode(.v5)]),
 ]
 
 if privateBuild {
@@ -26,6 +24,8 @@ if privateBuild {
     appSettings.append(.define("ENABLE_SYSTEM_AUDIO_CAPTURE"))
 }
 targets.append(.executableTarget(name: "VocalDeskApp", dependencies: appDependencies, swiftSettings: appSettings))
+targets.append(.testTarget(name: "VocalDeskAppTests", dependencies: ["VocalDeskApp", "VocalDeskCore"],
+                           swiftSettings: appSettings))
 
 let package = Package(
     name: "VocalDesk",

@@ -3,9 +3,6 @@ import VocalDeskCore
 
 #if ENABLE_SYSTEM_AUDIO_CAPTURE
 import SystemAudioCapture
-private func makeCaptureProviders() -> [any CaptureSourceProvider] { [SystemAudioCaptureProvider()] }
-#else
-private func makeCaptureProviders() -> [any CaptureSourceProvider] { [] }
 #endif
 
 @main
@@ -28,7 +25,11 @@ struct VocalDeskApp: App {
 
 @MainActor
 final class StudioDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    let model = WorkspaceViewModel(captureProviders: makeCaptureProviders())
+    #if ENABLE_SYSTEM_AUDIO_CAPTURE
+    let model = WorkspaceViewModel(captureProviders: [SystemAudioCaptureProvider()])
+    #else
+    let model = WorkspaceViewModel()
+    #endif
     weak var original: NSWindowDelegate?
     private var closing = false
 
@@ -111,7 +112,7 @@ struct StudioCommands: Commands {
         CommandMenu("录音室") {
             Button(model.playing ? "暂停" : "播放", action: model.togglePlayback)
                 .keyboardShortcut(.space, modifiers: []).disabled(!model.canEdit || model.editingText)
-            Button("停止", action: model.stop).disabled(!model.capture.isRecording && !model.playing && model.playhead == 0)
+            Button("停止", action: model.stop).disabled(!model.canStop)
             Button("录制") { model.record() }.keyboardShortcut("r")
                 .disabled(!model.canEdit || model.armedTrack == nil)
             Divider()

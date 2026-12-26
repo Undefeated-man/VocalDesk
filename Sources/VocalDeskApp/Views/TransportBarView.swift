@@ -32,7 +32,9 @@ struct TransportBarView: View {
                     .disabled(!model.canMerge)
             }
             Spacer(minLength: 0)
+            #if ENABLE_SYSTEM_AUDIO_CAPTURE
             if !model.captureProviders.isEmpty { CaptureButton(model: model) }
+            #endif
             Button(action: model.exportMix) {
                 HStack(spacing: 0) {
                     Image(systemName: "square.and.arrow.up").padding(5)
@@ -70,7 +72,7 @@ struct TransportBarView: View {
                        model.playing ? "暂停" : "播放", action: model.togglePlayback)
                 .disabled(!model.canEdit)
             ToolButton("stop.fill", "停止并返回起点", action: model.stop)
-                .disabled(!model.capture.isRecording && !model.playing && model.playhead == 0)
+                .disabled(!model.canStop)
             Button { model.record() } label: {
                 HStack(spacing: 0) {
                     Image(systemName: recording ? "stop.fill" : "circle.fill").padding(5)

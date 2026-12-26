@@ -89,13 +89,12 @@ final class PlaybackGraph {
             engine.attach(click)
             try engine.connectProject(click, to: main)
         }
-        let solo = snapshot.project.tracks.contains(where: \.isSolo)
-        for track in snapshot.project.tracks {
+        for (i, track) in snapshot.project.tracks.enumerated() {
             let id = track.id
             let chain = VocalFXChain()
             let source = makeSource(track: (id, chain.gate), start: start)
             try chain.attach(to: engine, source: source, state: track.fxState)
-            chain.output.outputVolume = track.isMuted || (solo && !track.isSolo) || track.volume == 0 ? 0 : 1
+            chain.setFader(snapshot.fader(at: i))
             chains[id] = chain
             if !offline {
                 let meter = PeakMeter()
@@ -134,13 +133,10 @@ final class PlaybackGraph {
 
     /// Called on the control thread for edits that retain the track layout.
     func update(_ snapshot: RenderSnapshot) throws {
-        let solo = snapshot.project.tracks.contains(where: \.isSolo)
-        for track in snapshot.project.tracks {
+        for (i, track) in snapshot.project.tracks.enumerated() {
             guard let chain = chains[track.id] else { throw AudioError.missingTrack }
             try chain.update(track.fxState)
-            // Mute any existing room tail as well as new input.
-            let muted = track.isMuted || (solo && !track.isSolo) || track.volume == 0
-            if chain.output.outputVolume != (muted ? 0 : 1) { chain.output.outputVolume = muted ? 0 : 1 }
+            chain.setFader(snapshot.fader(at: i))
         }
         renderer.replaceSnapshot(snapshot)
     }
