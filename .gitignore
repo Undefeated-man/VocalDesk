@@ -1,0 +1,7 @@
+.build
+.build-private
+local.build.env
+dist/
+*.vocaldesk
+.DS_Store
+.swiftpm
