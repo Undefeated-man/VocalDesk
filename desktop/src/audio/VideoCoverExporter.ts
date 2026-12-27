@@ -1,7 +1,7 @@
 import { artwork, caption } from './CoverArtwork'
 import { fusionMix, type Progress } from './OfflineMixdown'
 import { RATE, type Assets, type Project } from './TimelineModel'
-import { screenAt, type SubtitleScreen } from './LyricsModel'
+import { cueEnd, screenAt, type SubtitleScreen } from './LyricsModel'
 
 export const ratios = { '16:9': [1920, 1080], '9:16': [1080, 1920], '1:1': [1080, 1080] } as const
 export const fonts = {
@@ -43,7 +43,7 @@ export function cueAt(screens: SubtitleScreen[], t: number, duration: number) {
   const i = screenAt(screens, t)
   const screen = screens[i]
   if (!screen) return
-  const end = Math.min(duration, screen.startSec + screen.durationSec, screens[i + 1]?.startSec ?? duration)
+  const end = cueEnd(screens, i, duration)
   if (t >= end) return
   const fade = Math.min(0.25, (end - screen.startSec) / 2)
   const phase = Math.min(1, Math.min(t - screen.startSec, end - t) / fade)
@@ -95,8 +95,9 @@ export function drawCover(canvas: HTMLCanvasElement, cover: Cover, t: number, du
   g.restore()
 }
 
-export async function exportCover(project: Project, assets: Assets, cover: Cover, mimeType: string, progress: Progress) {
-  const mix = await fusionMix(project, assets, f => progress(f * 0.15))
+export async function exportCover(project: Project, assets: Assets, cover: Cover, mimeType: string, progress: Progress,
+  previewMix?: Promise<AudioBuffer>) {
+  const mix = await (previewMix ?? fusionMix(project, assets, f => progress(f * 0.15)))
   const canvas = document.createElement('canvas')
   ;[canvas.width, canvas.height] = ratios[cover.ratio]
   const video = cover.visual instanceof HTMLVideoElement ? cover.visual : undefined

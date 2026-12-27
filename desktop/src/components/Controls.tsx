@@ -133,7 +133,8 @@ export function Tooltip({ delay }: { delay: number }) {
     function move(e: PointerEvent) {
       hide()
       const button = (e.target as Element).closest<HTMLElement>('[data-tip]')
-      if (!button || !delay || e.buttons || document.querySelector('.popover, dialog[open]')) return
+      if (!button || !delay || e.buttons || document.querySelector('.popover') ||
+          button.closest('dialog') !== el.closest('dialog')) return
       timer = window.setTimeout(() => {
         if (!button.isConnected || !button.matches(':hover')) return
         el.textContent = button.dataset.tip!

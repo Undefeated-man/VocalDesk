@@ -36,6 +36,7 @@ public final class VideoCoverRenderer {
     private let style: SubtitleFontStyle
     private let subtitleBox: CGRect
     private var caption: (text: String, image: CGImage)?
+    private var previewVideo: BackgroundVideoReader?
 
     /// Apply EXIF orientation at decode time, including portrait phone photos.
     public static func loadCover(at url: URL) throws -> CGImage {
@@ -61,7 +62,8 @@ public final class VideoCoverRenderer {
         try self.init(config: config, image: image, preview: false)
     }
 
-    /// The sheet retains the decoded image or oriented movie thumbnail while editing.
+    /// Custom movies use the same picture-only decoder and matte as export.
+    /// Create and reuse the renderer off the main thread.
     public convenience init(preview config: VideoCoverConfig, image: CGImage?) throws {
         try self.init(config: config, image: image, preview: true)
     }
@@ -88,9 +90,13 @@ public final class VideoCoverRenderer {
         case .customImage, .customVideo:
             let context = try Self.bitmap(bounds.size)
             Self.drawStudio(in: context, bounds: bounds)
-            if let image { Self.aspectFill(image, in: bounds, context: context) }
+            let video = config.backgroundStyle == .customVideo && (!preview || config.backgroundVideoURL != nil)
+            if video, preview, let url = config.backgroundVideoURL {
+                previewVideo = try BackgroundVideoReader(url: url)
+            }
+            if !video, let image { Self.aspectFill(image, in: bounds, context: context) }
             guard let still = context.makeImage() else { throw VideoCoverError.frame }
-            background = config.backgroundStyle == .customVideo && !preview ? .video(matte: still) : .still(still)
+            background = video ? .video(matte: still) : .still(still)
         }
 
         foreground.setFillColor(CGColor(gray: 0, alpha: config.backdropDimming * (vinyl ? 0.52 : 1)))
@@ -114,10 +120,10 @@ public final class VideoCoverRenderer {
         try VideoCoverRenderer(preview: config, image: image).previewFrame(text: text, time: time)
     }
 
-    public func previewFrame(text: String, time: Double) throws -> CGImage {
+    public func previewFrame(text: String, time: Double, alpha: CGFloat = 1) throws -> CGImage {
         let context = try Self.bitmap(CGSize(width: bounds.width / 2, height: bounds.height / 2))
         context.scaleBy(x: 0.5, y: 0.5)
-        try compose(in: context, text: text, alpha: 1, time: time, videoFrame: nil)
+        try compose(in: context, text: text, alpha: alpha, time: time, videoFrame: previewVideo?.frame(at: time))
         guard let frame = context.makeImage() else { throw VideoCoverError.frame }
         return frame
     }

@@ -96,14 +96,19 @@ extension WorkspaceViewModel {
         }
     }
 
+    func pausePlayback() {
+        guard playing, !isRecording else { return }
+        graph?.pause()
+        playhead = max(0, graph?.playheadFrame ?? playhead)
+        clearTransport()
+    }
+
     func togglePlayback() {
         if take != nil { stop(); return }
         guard canEdit, commitBeforeCommand(togglePlayback) else { return }
         lastTransportMode = .play
         if playing {
-            graph?.pause()
-            playhead = max(0, graph?.playheadFrame ?? playhead)
-            clearTransport()
+            pausePlayback()
             return
         }
         if !project.isMetronomeEnabled && project.tracks.allSatisfy({ $0.clips.isEmpty }) {

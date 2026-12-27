@@ -304,7 +304,7 @@ export function useStudio() {
     if (mode === 'play') stop(false)
     setSheet('calibration')
   }
-  function deliver(format: 'mix' | 'stems' | 'video', cover?: Cover) {
+  function deliver(format: 'mix' | 'stems' | 'video', cover?: Cover, previewMix?: Promise<AudioBuffer>) {
     if (disabled) return
     void task(async () => {
       if (engine.mode) await halt()
@@ -320,7 +320,7 @@ export function useStudio() {
         } else if (format === 'stems') {
           await exportStems(project, assets, render, (name, data) => window.desk.writeOutput(data, name))
         } else if (cover && video) {
-          await window.desk.writeOutput(await exportCover(project, assets, cover, video.mimeType, render))
+          await window.desk.writeOutput(await exportCover(project, assets, cover, video.mimeType, render, previewMix))
         }
         progress(1)
         setSheet(undefined)
@@ -335,8 +335,8 @@ export function useStudio() {
     if (cmd === 'mix' || cmd === 'stems' || cmd === 'video') {
       if (!renderFrames(audible(project.tracks))) { setMessage('请先导入或录制可听的音频'); return }
       if (cmd !== 'video') { deliver(cmd); return }
-      if (mode) stop(false)
-      setSheet('video')
+      if (engine.mode) void task(async () => { await halt(); setSheet('video') })
+      else setSheet('video')
       return
     }
     void task(async () => {

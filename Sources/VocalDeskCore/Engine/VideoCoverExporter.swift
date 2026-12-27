@@ -9,9 +9,27 @@ public struct VideoCoverExporter: Sendable {
 
     public init() {}
 
+    /// Seek in the finished PCM so the limiter and effects keep their history.
+    /// A prepared mix belongs to one immutable snapshot, including its measured tail.
+    public final class Mix: Sendable {
+        fileprivate let snapshot: RenderSnapshot
+        fileprivate let url = FileManager.default.temporaryDirectory.appendingPathComponent("VocalDesk-\(UUID()).wav")
+        fileprivate let samples: Int64
+        public var duration: Double { Double(samples) / Project.renderSampleRate }
+
+        public init(snapshot: RenderSnapshot, progress: (@Sendable (Double) -> Void)? = nil) throws {
+            self.snapshot = snapshot
+            samples = try OfflineExporter().export(snapshot: snapshot, to: url, format: .wav, progress: progress)
+        }
+
+        public func playerItem() -> AVPlayerItem { AVPlayerItem(url: url) }
+
+        deinit { try? FileManager.default.removeItem(at: url) }
+    }
+
     /// Synchronous, like OfflineExporter. Call on the workspace's I/O worker.
     public func exportVideo(snapshot: RenderSnapshot, config: VideoCoverConfig, to url: URL,
-                            progress: Progress? = nil) throws {
+                            preparedMix: Mix? = nil, progress: Progress? = nil) throws {
         guard url.isFileURL, url.pathExtension.lowercased() == "mp4" else { throw VideoCoverError.writer }
         guard snapshot.endFrame > 0 else { throw AudioError.emptyAudio }
         if config.backgroundStyle == .customVideo && config.backgroundVideoURL == nil {
@@ -20,18 +38,21 @@ public struct VideoCoverExporter: Sendable {
         let manager = FileManager.default
         let directory = url.deletingLastPathComponent()
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-        let wav = manager.temporaryDirectory.appendingPathComponent("VocalDesk-\(UUID()).wav")
         let staging = directory.appendingPathComponent(".\(UUID()).mp4")
-        defer {
-            try? manager.removeItem(at: wav)
-            try? manager.removeItem(at: staging)
-        }
+        defer { try? manager.removeItem(at: staging) }
 
-        let samples = try OfflineExporter().export(snapshot: snapshot, to: wav, format: .wav) { fraction in
-            progress?(0.20 * fraction, "正在渲染混音")
+        let mix: Mix
+        if let preparedMix, preparedMix.snapshot === snapshot {
+            mix = preparedMix
+        } else {
+            mix = try Mix(snapshot: snapshot) { fraction in
+                progress?(0.20 * fraction, "正在渲染混音")
+            }
         }
         progress?(0.20, "正在准备封面")
-        try writeMovie(wav: wav, samples: samples, config: config, to: staging, progress: progress)
+        try withExtendedLifetime(mix) {
+            try writeMovie(wav: mix.url, samples: mix.samples, config: config, to: staging, progress: progress)
+        }
         if manager.fileExists(atPath: url.path) {
             guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
             else { throw VideoCoverError.writer }
@@ -201,16 +222,9 @@ struct SubtitleFrameCursor {
 
     mutating func state(at t: Double) -> State {
         while next < screens.count && screens[next].startSec <= t { next += 1 }
-        let empty = State(index: nil, alpha: 0)
-        guard next > 0 else { return empty }
-        let screen = screens[next - 1]
-        // A closely spaced LRC cue always takes precedence at its exact timestamp.
-        let end = min(endSec, screen.endSec, next < screens.count ? screens[next].startSec : endSec)
-        guard t < end else { return empty }
-        let fade = min(0.25, (end - screen.startSec) / 2)
-        let x = min(1, min(t - screen.startSec, end - t) / fade)
-        let alpha = UInt8((255 * x * x * (3 - 2 * x)).rounded())
-        return alpha == 0 ? empty : State(index: next - 1, alpha: alpha)
+        guard let cue = SubtitleTimelineBuilder.cue(at: t, in: screens, endSec: endSec, next: next),
+              cue.alpha > 0 else { return State(index: nil, alpha: 0) }
+        return State(index: cue.index, alpha: cue.alpha)
     }
 }
 

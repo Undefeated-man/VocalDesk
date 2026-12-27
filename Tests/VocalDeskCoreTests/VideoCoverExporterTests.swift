@@ -29,7 +29,10 @@ struct VideoCoverExporterTests {
             let renderer = try VideoCoverRenderer(preview: config, image: nil)
             let pixels = try raster(renderer.previewFrame(text: "山川入海", time: 0))
             let blank = try raster(renderer.previewFrame(text: "", time: 0))
+            let hidden = try raster(renderer.previewFrame(text: "山川入海", time: 0, alpha: 0))
+            let fading = try raster(renderer.previewFrame(text: "山川入海", time: 0.125, alpha: 0.5))
             let redraw = try raster(renderer.previewFrame(text: "山川入海", time: 3))
+            #expect(hidden == blank && fading != blank && fading != pixels)
             #expect(pixels != blank)
             #expect(pixels == redraw)
             pictures[name] = pixels
@@ -288,7 +291,13 @@ extension VideoCoverExporterTests {
         let held = SubtitleScreen(text: "浪潮", startSec: 0, durationSec: 1.25)
         let config = VideoCoverConfig(aspectRatio: .square1x1, screens: [held],
                                       backgroundStyle: .customVideo, backgroundVideoURL: background)
-        try VideoCoverExporter().exportVideo(snapshot: plan, config: config, to: url)
+        let preview = try VideoCoverRenderer(preview: config, image: thumbnail)
+        for (time, colorAtTop) in [(0.375, Swatch.blue), (0.125, .red), (0.875, .blue), (1.0, .red)] {
+            let frame = try preview.previewFrame(text: "", time: time)
+            #expect(try color(at: 0.1, in: frame) == colorAtTop)
+        }
+        let mix = try VideoCoverExporter.Mix(snapshot: plan)
+        try VideoCoverExporter().exportVideo(snapshot: plan, config: config, to: url, preparedMix: mix)
         let movie = AVURLAsset(url: url)
         let length = try await movie.load(.duration)
         #expect(abs(length.seconds - 1.25) < 1.0 / 24)
@@ -313,7 +322,7 @@ extension VideoCoverExporterTests {
         let short = snapshot([Track(name: "人声", clips: [Clip(sourceID: vocal, lengthFrames: 12_000)])],
                              [vocal: StereoBuffer(mono: tone(440, count: 12_000))])
         let excerpt = directory.appendingPathComponent("excerpt.mp4")
-        try VideoCoverExporter().exportVideo(snapshot: short, config: config, to: excerpt)
+        try VideoCoverExporter().exportVideo(snapshot: short, config: config, to: excerpt, preparedMix: mix)
         let excerptLength = try await AVURLAsset(url: excerpt).load(.duration)
         #expect(abs(excerptLength.seconds - 0.25) < 1.0 / 24)
     }

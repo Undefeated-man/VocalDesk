@@ -95,6 +95,36 @@ public struct VideoCoverConfig: Sendable {
 }
 
 public enum SubtitleTimelineBuilder {
+    /// Shared by the encoder, live preview and the single-line audio stop.
+    public static func cueEnd(at index: Int, in screens: [SubtitleScreen], endSec: Double) -> Double {
+        let next = index + 1
+        return min(endSec, screens[index].endSec, next < screens.count ? screens[next].startSec : endSec)
+    }
+
+    /// Random access for the editor. Like the movie cursor, use the last cue
+    /// starting at or before t, even when closely spaced LRC lines overlap.
+    public static func cue(at t: Double, in screens: [SubtitleScreen], endSec: Double)
+        -> (index: Int, alpha: UInt8)? {
+        var low = 0, high = screens.count
+        while low < high {
+            let mid = (low + high) / 2
+            if screens[mid].startSec <= t { low = mid + 1 } else { high = mid }
+        }
+        return cue(at: t, in: screens, endSec: endSec, next: low)
+    }
+
+    static func cue(at t: Double, in screens: [SubtitleScreen], endSec: Double, next: Int)
+        -> (index: Int, alpha: UInt8)? {
+        guard next > 0 else { return nil }
+        let screen = screens[next - 1]
+        let end = cueEnd(at: next - 1, in: screens, endSec: endSec)
+        guard t < end else { return nil }
+        let fade = min(0.25, (end - screen.startSec) / 2)
+        let x = min(1, min(t - screen.startSec, end - t) / fade)
+        // The row is already active on the first, fully transparent frame.
+        return (next - 1, UInt8((255 * x * x * (3 - 2 * x)).rounded()))
+    }
+
     public static func autoGenerate(lyrics: LyricsDocument?, totalDurationSec: Double,
                                     fallbackTitle: String) -> [SubtitleScreen] {
         let total = totalDurationSec.isFinite ? max(0, totalDurationSec) : 0

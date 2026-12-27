@@ -177,6 +177,7 @@ public struct OfflineExporter: Sendable {
         let estimatedTotal = Double(max(1, snapshot.endFrame + min(tail.remaining, Int64(Project.renderSampleRate * 2))))
         progress?(0.0)
         while written < snapshot.endFrame || tail.remaining > 0 {
+            try Task.checkCancellation()
             if let progress {
                 let raw = min(0.98, Double(written) / estimatedTotal)
                 if raw - lastReported >= 0.015 {

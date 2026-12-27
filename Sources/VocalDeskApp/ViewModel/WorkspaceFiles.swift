@@ -130,6 +130,7 @@ extension WorkspaceViewModel {
 
     func openVideoCoverExport() {
         guard canEdit, commitBeforeCommand(openVideoCoverExport), validateExportAudio() else { return }
+        pausePlayback()
         let current = project
         let buffers = sources
         let title = documentName
@@ -146,7 +147,8 @@ extension WorkspaceViewModel {
     }
 
     func chooseVideoDestination() {
-        guard let draft = videoCoverEditor, busy == nil, draft.canExport else { return }
+        guard let draft = videoCoverEditor, !panels.isPresenting, busy == nil, draft.canExport else { return }
+        draft.stopPreview(keepMix: true)
         let directory = StudioDirectory.export.url(defaults: defaults)
         let title = draft.config.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = (title.isEmpty ? documentName : title)
@@ -160,12 +162,14 @@ extension WorkspaceViewModel {
 
     func performVideoCoverExport(config: VideoCoverConfig, to url: URL) {
         guard let draft = videoCoverEditor, !panels.isPresenting, busy == nil, draft.canExport else { return }
+        let mix = draft.mix
+        draft.stopPreview()
         let plan = draft.snapshot
         let title = "正在导出字幕封面视频（MP4）"
         draft.error = nil
         exportProgress = ExportProgressState(title: title, detail: "正在渲染混音", fraction: 0)
         runIO(title) { [self] in
-            try VideoCoverExporter().exportVideo(snapshot: plan, config: config, to: url) { fraction, stage in
+            try VideoCoverExporter().exportVideo(snapshot: plan, config: config, to: url, preparedMix: mix) { fraction, stage in
                 Task { @MainActor [weak self] in
                     guard let self, self.videoCoverEditor === draft, let current = self.exportProgress,
                           fraction >= current.fraction else { return }

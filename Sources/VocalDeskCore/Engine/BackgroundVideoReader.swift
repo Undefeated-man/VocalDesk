@@ -45,10 +45,11 @@ final class BackgroundVideoReader {
     private var reader: AVAssetReader?
     private var output: AVAssetReaderTrackOutput?
     private var cycle = -1
+    private var lastTarget: Double?
     private var current: Frame?
     private var upcoming: CMSampleBuffer?
 
-    /// Called from the synchronous export worker, never from the sheet.
+    /// Called on the render worker, never on the UI thread.
     init(url: URL) throws {
         guard url.isFileURL else { throw VideoCoverError.video }
         let asset = AVURLAsset(url: url)
@@ -68,7 +69,7 @@ final class BackgroundVideoReader {
         source = try result.withLock { try $0.get() }
     }
 
-    private func startCycle(_ number: Int) throws {
+    private func startCycle(_ number: Int, from start: Double) throws {
         if reader?.status == .reading { reader?.cancelReading() }
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: source.track, outputSettings: [
@@ -77,13 +78,21 @@ final class BackgroundVideoReader {
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw VideoCoverError.video }
         reader.add(output)
-        reader.timeRange = source.range
+        // Keep a little lookbehind for a seek between presentation times.
+        let offset = max(0, start - source.range.start.seconds - 0.15)
+        reader.timeRange = offset == 0 ? source.range : CMTimeRange(
+            start: source.range.start + CMTime(seconds: offset, preferredTimescale: 60_000),
+            end: source.range.end)
         guard reader.startReading() else { throw reader.error ?? VideoCoverError.video }
         self.reader = reader
         self.output = output
         cycle = number
         current = nil
         upcoming = try nextSample()
+        if upcoming == nil && offset > 0 {
+            // A long final held frame can start before the requested range.
+            try startCycle(number, from: source.range.start.seconds)
+        }
     }
 
     private func nextSample() throws -> CMSampleBuffer? {
@@ -94,13 +103,16 @@ final class BackgroundVideoReader {
         return nil
     }
 
-    /// Export timestamps are monotonic. Select by presentation time, not source
-    /// frame number, so both variable frame rates and fractional loops stay in sync.
+    /// Decode sequentially during playback. Reopen at the target on scrub,
+    /// instead of decoding every frame between the old and new playheads.
     func frame(at seconds: Double) throws -> Frame {
         let duration = source.range.duration.seconds
         let cycleIndex = Int((seconds + 1e-9) / duration)
-        if cycleIndex != cycle { try startCycle(cycleIndex) }
         let target = source.range.start.seconds + seconds - Double(cycleIndex) * duration
+        if cycleIndex != cycle || lastTarget.map({ target < $0 || target - $0 > 0.25 }) == true {
+            try startCycle(cycleIndex, from: target)
+        }
+        lastTarget = target
         var selected: CMSampleBuffer?
         while let next = upcoming {
             if (current != nil || selected != nil) && next.presentationTimeStamp.seconds > target + 1e-9 { break }

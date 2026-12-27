@@ -42,7 +42,11 @@ final class WorkspaceViewModel {
     @ObservationIgnored private var commandAfterRename: (() -> Void)?
     let panels: StudioPanels
     var lyricsEditor: LyricsDraft?
-    var videoCoverEditor: VideoCoverDraft?
+    var videoCoverEditor: VideoCoverDraft? {
+        willSet {
+            if videoCoverEditor !== newValue { videoCoverEditor?.stopPreview() }
+        }
+    }
     var appearancePresented = false
     var timelineDragging = false
     var workspaceIsKey = true

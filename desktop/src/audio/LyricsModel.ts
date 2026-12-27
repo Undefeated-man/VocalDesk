@@ -88,6 +88,12 @@ export function screenAt(screens: SubtitleScreen[], seconds: number) {
   return low - 1
 }
 
+// A later timestamp supersedes a line even if its minimum duration overlaps.
+export function cueEnd(screens: SubtitleScreen[], index: number, duration: number) {
+  const line = screens[index]
+  return Math.min(duration, line.startSec + line.durationSec, screens[index + 1]?.startSec ?? duration)
+}
+
 function reflow(screens: SubtitleScreen[], from: number) {
   for (let i = Math.max(1, from); i < screens.length; i++) {
     screens[i].startSec = screens[i - 1].startSec + screens[i - 1].durationSec
@@ -128,6 +134,11 @@ export const SubtitleTimelineBuilder = {
     }))
   },
   fitToAudio,
+  removeScreen(input: SubtitleScreen[], index: number) {
+    const screens = input.filter((_, i) => i !== index).map(s => ({ ...s }))
+    if (screens.length) screens[0].startSec = input[0].startSec
+    return reflow(screens, 1)
+  },
   updateDuration(input: SubtitleScreen[], index: number, seconds: number) {
     const screens = input.map(s => ({ ...s }))
     if (!screens[index]) return screens

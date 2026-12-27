@@ -328,23 +328,41 @@ dialog footer button { font-weight: 600; padding-inline: 18px }
 .lyricsEditor textarea { width: 100%; min-height: 120px; resize: none; flex: 1; font-size: 15px; line-height: 1.8; padding: 16px }
 .progress { width: 384px }
 progress { accent-color: var(--accent); width: 100%; height: 12px }
-.coverEditor { width: 932px; height: 624px; padding: 22px 24px }
+.coverEditor { width: 932px; height: 672px; padding: 22px 24px }
 .coverFields { display: grid; grid-template-columns: 390px minmax(0,1fr); gap: 22px; min-height: 0; flex: 1 }
 .coverControls, .subtitles { display: flex; flex-direction: column; gap: 9px; min-height: 0; overflow: auto }
-.preview { height: 219px; flex: 1 0 145px; min-height: 0; background: var(--mist); border-radius: 16px; overflow: hidden }
+.preview { max-height: 219px; flex: 1 0 145px; min-height: 0; background: var(--mist); border-radius: 16px; overflow: hidden }
 .preview canvas { width: 100%; height: 100%; object-fit: contain; display: block }
+.coverTransport { display: flex; align-items: center; gap: 12px; min-height: 36px; padding: 2px 0 2px 3px }
+.coverTransport button { min-width: 80px; height: 34px }
+.coverTransport input { flex: 1 }
+.coverTransport span { font: 500 13px/1.4 ui-monospace, Consolas, monospace; white-space: nowrap }
 .coverControls .segments { flex: 1 }
 .coverControls .segments button { padding-inline: 5px }
 .coverControls input:not([type=range]) { flex: 1 }
 .coverControls .line > button { color: var(--blue); padding: 4px 6px }
 .subtitles { padding-left: 18px; border-left: 1px solid var(--edge) }
-.cueList { min-height: 0; flex: 1; overflow-y: auto }
-.cue { display: grid; align-items: center; grid-template-columns: 55px minmax(0,1fr) 76px; gap: 5px; padding: 5px 2px; border-bottom: 1px solid var(--subtle) }
-.cue.titles { color: var(--secondary) }
+.cueList { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none }
+.cue {
+  display: grid; grid-template-columns: minmax(0,1fr) 32px 32px; align-items: center; gap: 4px 6px;
+  padding: 9px 10px; cursor: pointer; border-radius: 16px; scroll-margin-block: 5px
+}
+.cue:hover { background: var(--subtle) }
 .cue.chosen { background: var(--highlight) }
-.cue input:not([type=range]), .cue button { padding: 6px 4px; background: transparent }
+.cue > input:not([type=range]) { padding: 5px 6px; font-size: 15px; background: transparent }
+.cuePlay, .cueDelete { padding: 6px; border-radius: 50% }
+.cuePlay { color: var(--blue) }
+.cueDelete { color: var(--secondary) }
+.cueTiming { grid-column: 1 / -1; display: flex; align-items: center; gap: 2px; color: var(--blue) }
+.cueTiming button { padding: 4px 6px }
+.cueTiming .cueRange { margin-right: auto; color: var(--secondary) }
+.chosen .cueRange { color: var(--blue) }
+.cueTiming input[type=number] {
+  appearance: textfield; text-align: center; width: 56px; padding: 5px 2px;
+  background: transparent; color: var(--ink); font-weight: 600
+}
+.cueTiming input::-webkit-inner-spin-button { appearance: none }
 .cue input:focus:not([type=range]) { background: var(--surface) }
-.cue input[type=number] { text-align: right }
 @keyframes appear { from { opacity: 0; transform: scale(.94) } to { opacity: 1; transform: scale(1) } }
 @keyframes drawer { from { opacity: 0; transform: translateX(22px) } }
 @keyframes fog { from { backdrop-filter: blur(0); background: transparent } }
