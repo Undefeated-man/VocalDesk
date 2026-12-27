@@ -1,6 +1,6 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, type MenuItemConstructorOptions } from 'electron'
-import { join, dirname, basename } from 'node:path'
-import { readFile, writeFile, rename, rm } from 'node:fs/promises'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell, type MenuItemConstructorOptions } from 'electron'
+import { join, dirname, basename, isAbsolute } from 'node:path'
+import { lstat, readFile, writeFile, rename, rm } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { ProjectReader, ProjectWriter } from './projects'
@@ -13,7 +13,8 @@ const folders = { project: '', export: '' }
 let studio: BrowserWindow
 let projectPath = ''
 let active: ProjectReader | ProjectWriter | undefined
-let output: { path: string; format: OutputFormat } | undefined
+let output: { path: string; format: OutputFormat; writtenBytes: number } | undefined
+let completedOutput: typeof output
 let dialogOpen = false
 
 function clean(name: string) {
@@ -48,6 +49,17 @@ async function pickDirectory(path: string) {
     properties: ['openDirectory', 'createDirectory'], defaultPath: path || undefined
   }))
   return result.canceled ? '' : result.filePaths[0]
+}
+
+// Never turn renderer-provided strings into a general-purpose shell launcher.
+async function checkedExportPath(filePath: string) {
+  const target = completedOutput
+  if (!target || filePath !== target.path || !isAbsolute(filePath)) throw new Error('无效的导出路径')
+  const info = await lstat(filePath)
+  if (target !== completedOutput || !(target.format === 'stems' ? info.isDirectory() : info.isFile())) {
+    throw new Error('导出位置已变更')
+  }
+  return target.path
 }
 
 function setupFiles(config: string) {
@@ -98,14 +110,19 @@ function setupFiles(config: string) {
   })
   handle('export', async (format: OutputFormat, name: string) => {
     if (output || !['stems', 'wav', 'webm', 'mp4'].includes(format)) throw new Error('无法开始导出')
-    const path = format === 'stems' ? await pickDirectory(folders.export) : await pickSave(name, format, 'export')
-    if (!path) return false
-    output = { path, format }
-    return true
+    completedOutput = undefined
+    const isDirectory = format === 'stems'
+    const path = isDirectory ? await pickDirectory(folders.export) : await pickSave(name, format, 'export')
+    if (!path) return null
+    output = { path, format, writtenBytes: 0 }
+    return {
+      path, fileName: basename(path) || path, folderPath: isDirectory ? path : dirname(path), isDirectory
+    } satisfies ExportDestination
   })
   handle('write', async (data: ArrayBuffer, stem?: string) => {
     if (!output || !(data instanceof ArrayBuffer) || !data.byteLength) throw new Error('没有可写入的音频或视频')
-    const { path, format } = output
+    const target = output
+    const { path, format } = target
     if (format === 'stems') {
       const name = clean(stem ?? '')
       for (let i = 1; ; i++) {
@@ -120,8 +137,24 @@ function setupFiles(config: string) {
         await rename(temp, path)
       } finally { await rm(temp, { force: true }) }
     }
+    target.writtenBytes += data.byteLength
   })
-  handle('end-export', () => { output = undefined })
+  handle('end-export', (success: boolean) => {
+    const target = output
+    output = undefined
+    if (success !== true) return null
+    if (!target?.writtenBytes) throw new Error('未写入导出文件')
+    completedOutput = target
+    return target.format === 'stems' ? null : target.writtenBytes
+  })
+  handle('dismiss-export', () => { completedOutput = undefined })
+  handle('open-path', async (filePath: string) => {
+    const error = await shell.openPath(await checkedExportPath(filePath))
+    if (error) throw new Error(error)
+  })
+  handle('show-item-in-folder', async (filePath: string) => {
+    shell.showItemInFolder(await checkedExportPath(filePath))
+  })
 }
 
 function menu() {

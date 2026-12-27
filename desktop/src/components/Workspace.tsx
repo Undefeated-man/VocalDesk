@@ -5,6 +5,7 @@ import { AmbientParticles } from './AmbientParticles'
 import { Button, Icon, MenuButton, Rename, Sheet, timecode, Tooltip, type Choice } from './Controls'
 import { CoverEditor } from './CoverEditor'
 import { Effects } from './Effects'
+import { ExportProgressCard } from './ExportProgressCard'
 import { Lyrics, LyricsEditor } from './Lyrics'
 import { Calibration, Settings, themes } from './Settings'
 import { Timeline } from './Timeline'
@@ -122,7 +123,7 @@ function Status({ s }: { s: Studio }) {
 }
 export function Workspace() {
   const s = useStudio()
-  const { progress, sheet, fxTrack } = s
+  const { progress, exportProgress, sheet, fxTrack } = s
   useEffect(() => {
     const prevent = (event: DragEvent) => event.preventDefault()
     window.addEventListener('dragover', prevent)
@@ -133,7 +134,7 @@ export function Workspace() {
     }
   }, [])
   return <main className={window.desk.mac ? 'mac' : ''}>
-    {s.prefs.particles && <AmbientParticles dark={s.dark} paused={!!sheet || !!progress}/>}
+    {s.prefs.particles && <AmbientParticles dark={s.dark} paused={!!sheet || !!progress || !!exportProgress}/>}
     <Transport s={s}/>
     <div className="desk">
       <section className="card studio">
@@ -152,6 +153,7 @@ export function Workspace() {
     {sheet === 'settings' && <Settings s={s}/>}
     {sheet === 'video' && <CoverEditor s={s}/>}
     {sheet === 'calibration' && <Calibration s={s}/>}
+    {exportProgress && <ExportProgressCard progress={exportProgress} dismiss={s.dismissExportProgress}/>}
     {progress && <Sheet label={progress.label} className="progress">
       <div className="line"><h3>{progress.label}</h3><b>{Math.round(progress.value * 100)}%</b></div>
       <progress max={1} value={progress.value}/>

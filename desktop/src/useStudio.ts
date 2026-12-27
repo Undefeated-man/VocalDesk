@@ -31,6 +31,10 @@ function fresh(prefs: Preferences) {
 type EditType = 'timeline' | 'mix' | 'metadata'
 type SheetName = 'lyrics' | 'video' | 'settings' | 'calibration' | undefined
 export type ClipAction = 'split' | 'duplicate' | 'align' | 'delete'
+export type ExportProgress = ExportDestination & { label: string; startedAt: number } & (
+  | { phase: 'running'; fraction: number; detail: string }
+  | { phase: 'completed'; fraction: 1; finishedAt: number; fileSizeBytes: number | null }
+)
 
 export function useStudio() {
   const [prefs, setPrefs] = useState(loadPreferences)
@@ -55,6 +59,7 @@ export function useStudio() {
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<{ label: string; value: number }>()
+  const [exportProgress, setExportProgress] = useState<ExportProgress>()
   const lock = useRef(false)
   const gesture = useRef(false), changed = useRef(false)
   const refresh = useRef(0)
@@ -166,12 +171,12 @@ export function useStudio() {
     setMessage(error instanceof Error ? error.message : String(error))
   }
   async function task(fn: () => Promise<void>) {
-    if (lock.current) return
+    if (lock.current || exportProgress) return
     lock.current = true
     setBusy(true)
     setMessage('')
     try { await fn() }
-    catch (e) { report(e) }
+    catch (e) { setExportProgress(undefined); report(e) }
     finally {
       lock.current = false
       setBusy(false)
@@ -309,27 +314,46 @@ export function useStudio() {
     void task(async () => {
       if (engine.mode) await halt()
       const video = format === 'video' ? videoFormat() : undefined
-      if (!await window.desk.beginExport(video?.extension ?? (format === 'mix' ? 'wav' : 'stems'), project.name)) return
+      if (format === 'video' && (!cover || !video)) throw new Error('无法导出字幕封面视频')
+      const type = video?.extension ?? (format === 'mix' ? 'wav' : 'stems')
+      const destination = await window.desk.beginExport(type, project.name)
+      if (!destination) return
+      const label = { mix: '导出融合混音', stems: '导出全部分轨文件', video: '导出字幕封面视频' }[format]
+      const session = { ...destination, label, startedAt: Date.now() }
+      const initialStage = format === 'stems' ? '正在准备轨道' : '正在渲染混音'
+      setExportProgress({ ...session, phase: 'running', fraction: 0, detail: initialStage })
+      const update: Progress = (fraction, detail = initialStage) => {
+        setExportProgress(current => current?.phase === 'running' && current.startedAt === session.startedAt &&
+          fraction >= current.fraction && fraction < 1 ? { ...current, fraction, detail } : current)
+      }
+      // Single-file exporters finish rendering before the final disk write. Stems report each write themselves.
+      const render: Progress = (fraction, stage) => update(fraction * 0.98, stage)
+      let success = false
+      let fileSizeBytes: number | null
       try {
-        const label = { mix: '导出融合混音', stems: '导出全部分轨文件', video: '导出字幕封面视频' }[format]
-        const progress = meter(label)
-        const render: Progress = n => progress(n * 0.98)
-        if (format === 'mix') {
-          const data = encodeWav(await fusionMix(project, assets, render))
+        if (format === 'stems') {
+          await exportStems(project, assets, update, (name, data) => window.desk.writeOutput(data, name))
+        } else {
+          const data = cover && video
+            ? await exportCover(project, assets, cover, video.mimeType, render, previewMix)
+            : encodeWav(await fusionMix(project, assets, render))
+          update(0.98, '正在写入 ' + type.toUpperCase())
           await window.desk.writeOutput(data)
-        } else if (format === 'stems') {
-          await exportStems(project, assets, render, (name, data) => window.desk.writeOutput(data, name))
-        } else if (cover && video) {
-          await window.desk.writeOutput(await exportCover(project, assets, cover, video.mimeType, render, previewMix))
         }
-        progress(1)
-        setSheet(undefined)
-        setMessage('导出完成')
-      } finally { await window.desk.endExport() }
+        success = true
+      } finally { fileSizeBytes = await window.desk.endExport(success) }
+      setSheet(undefined)
+      setExportProgress({ ...session, phase: 'completed', fraction: 1, finishedAt: Date.now(), fileSizeBytes })
+      setMessage('已导出 ' + destination.fileName)
     })
   }
+  function dismissExportProgress() {
+    if (exportProgress?.phase !== 'completed') return
+    setExportProgress(undefined)
+    void window.desk.dismissExport().catch(report)
+  }
   function command(cmd: Command) {
-    if (disabled || sheet) return
+    if (disabled || sheet || exportProgress) return
     if (cmd === 'settings') { setSheet('settings'); return }
     if (cmd === 'import') { pickAudio(); return }
     if (cmd === 'mix' || cmd === 'stems' || cmd === 'video') {
@@ -359,7 +383,7 @@ export function useStudio() {
   useEffect(() => window.desk.onCommand(command))
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if (sheet || busy || e.isComposing || document.querySelector('.popover') ||
+      if (sheet || busy || exportProgress || e.isComposing || document.querySelector('.popover') ||
           (e.target instanceof Element && e.target.closest('input:not([type=range]),textarea,[contenteditable]'))) return
       if (e.code === 'Space') {
         e.preventDefault()
@@ -386,7 +410,7 @@ export function useStudio() {
     armed, fxTrack, setInspector, snap, setSnap, zoom, setZoom, frame, mode, recording, beat, disabled, busy, dirty,
     sheet, setSheet, message, setMessage, progress, pickAudio, importAudio, audioInput, showCalibration, calibrationId,
     canUndo: stack.current.canUndo, canRedo: stack.current.canRedo, undo, canSplit, clipAction, toggle, stop,
-    seek, merge, command, deliver
+    seek, merge, command, deliver, exportProgress, dismissExportProgress
   }
 }
 export type Studio = ReturnType<typeof useStudio>

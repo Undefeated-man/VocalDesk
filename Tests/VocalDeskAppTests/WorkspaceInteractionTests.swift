@@ -1,4 +1,5 @@
 import AVFAudio
+import AudioToolbox
 import Foundation
 import ImageIO
 import Testing
@@ -23,7 +24,13 @@ private final class Fixture {
         }
         reply(replies.removeFirst())
     }
-    lazy var model = WorkspaceViewModel(panels: panels, defaults: defaults, scratchRoot: root)
+    var opened: [URL] = []
+    var revealed: [URL] = []
+    lazy var model = WorkspaceViewModel(
+        panels: panels, defaults: defaults, scratchRoot: root,
+        openOutput: { [unowned self] in opened.append($0); return true },
+        revealOutput: { [unowned self] in revealed.append($0) }
+    )
 
     init() throws {
         defaults = try #require(UserDefaults(suiteName: suite))
@@ -323,6 +330,114 @@ struct WorkspaceInteractionTests {
         guard case .export(let name, let format, let directory) = f.requests.last else { Issue.record("Missing export"); return }
         #expect(name == "试听.wav" && format == .wav && directory.path == f.root.path)
         #expect(f.model.documentName == "试听" && f.model.isDirty && f.model.documentURL == nil)
+        #expect(f.model.exportProgress == nil)
+    }
+
+    @Test func exportProgressKeepsOneSessionAndOnlyDispatchesCompletedActions() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let model = f.model
+        let url = f.root.appendingPathComponent("大梦归.试听.MP4")
+        let (callbacks, sender) = AsyncStream.makeStream(of: WorkspaceViewModel.ExportUpdate.self)
+        model.runExport("导出字幕封面视频", to: url, detail: "正在渲染混音") { update in
+            sender.yield(update)
+            sender.finish()
+            update(0.64, "正在编码视频与音频")
+            try Data([1, 2, 3]).write(to: url)
+            return "已导出"
+        }
+        let initial = try #require(model.exportProgress)
+        #expect(initial.phase == .running && initial.fraction == 0 && initial.detail == "正在渲染混音")
+        #expect(initial.fileStem == "大梦归.试听" && initial.fileExtension == ".MP4")
+        model.openExportedOutput()
+        model.revealExportedOutput()
+        model.dismissExportProgress()
+        #expect(model.exportProgress == initial && f.opened.isEmpty && f.revealed.isEmpty)
+
+        try await f.waitUntilIdle()
+        let done = try #require(model.exportProgress)
+        #expect(done.id == initial.id && done.startedAt == initial.startedAt && done.finishedAt != nil)
+        #expect(done.fraction == 1 && done.percent == 100)
+        #expect(done.phase == .completed(outputURL: url, isDirectory: false, fileSizeBytes: 3))
+        #expect(!model.canEdit && model.shouldPauseParticles)
+        model.openExportedOutput()
+        model.revealExportedOutput()
+        #expect(f.opened == [url] && f.revealed == [url] && model.exportProgress == done)
+        model.dismissExportProgress()
+        for await update in callbacks { update(0.98, "迟到的回调") }
+        await Task.yield()
+        model.openExportedOutput()
+        model.revealExportedOutput()
+        #expect(model.exportProgress == nil && model.canEdit && !model.shouldPauseParticles)
+        #expect(f.opened == [url] && f.revealed == [url])
+    }
+
+    @Test func exportProgressKeepsDottedFolderNamesIntact() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let model = f.model
+        let folder = f.root.appendingPathComponent("大梦归.v2-分轨", isDirectory: true)
+        model.runExport("导出分轨", to: folder, isDirectory: true, detail: "正在准备轨道") { update in
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            update(1, "第 1 / 1 轨 · 人声")
+            return "已导出"
+        }
+        try await f.waitUntilIdle()
+        let stems = try #require(model.exportProgress)
+        #expect(stems.fileStem == "大梦归.v2-分轨" && stems.fileExtension.isEmpty)
+        #expect(stems.phase == .completed(outputURL: folder, isDirectory: true, fileSizeBytes: nil))
+        model.openExportedOutput()
+        model.revealExportedOutput()
+        #expect(f.opened == [folder] && f.revealed == [folder])
+    }
+
+    @Test(.enabled(if: {
+        var any = AudioComponentDescription()
+        return AudioComponentCount(&any) > 0
+    }(), "Offline rendering needs registered macOS audio components"))
+    func exportProgressUsesActualMixFileAndStemsFolder() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let model = f.model
+        _ = f.seedClip()
+        model.renameProject(to: "大梦归.v2")
+        let url = f.root.appendingPathComponent("另存名称.wav")
+        f.replies = [.export(url, .wav)]
+        model.exportMix()
+        try await f.waitUntilIdle()
+        try #require(model.problem == nil)
+        let bytes = try Data(contentsOf: url).count
+        let mix = try #require(model.exportProgress)
+        #expect(mix.fileName == "另存名称.wav" && mix.fileStem == "另存名称" && mix.fileExtension == ".wav")
+        #expect(mix.phase == .completed(outputURL: url, isDirectory: false, fileSizeBytes: Int64(bytes)))
+        model.dismissExportProgress()
+
+        let folder = f.root.appendingPathComponent("大梦归.v2-分轨", isDirectory: true)
+        f.replies = [.exportStems(f.root, .wav, false)]
+        model.exportStems()
+        try await f.waitUntilIdle()
+        try #require(model.problem == nil)
+        let stems = try #require(model.exportProgress)
+        #expect(stems.phase == .completed(outputURL: folder, isDirectory: true, fileSizeBytes: nil))
+        model.dismissExportProgress()
+        #expect(model.canEdit && model.exportProgress == nil)
+    }
+
+    @Test func exportProgressClearsOnFailureAndCancellation() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let model = f.model
+        let url = f.root.appendingPathComponent("未完成.m4a")
+        model.runExport("导出", to: url, detail: "准备") { update in
+            update(0.5, "渲染")
+            throw AudioError.renderFailed
+        }
+        try await f.waitUntilIdle()
+        #expect(model.exportProgress == nil && model.problem != nil && model.canEdit)
+        model.problem = nil
+        model.runExport("导出", to: url, detail: "准备") { _ in throw CancellationError() }
+        try await f.waitUntilIdle()
+        #expect(model.exportProgress == nil && model.problem == nil && model.canEdit)
     }
 
     @Test func duplicateAlignAndDeleteShareSourcesUntilLastReference() throws {
@@ -540,7 +655,7 @@ struct WorkspaceInteractionTests {
         f.replies = [.export(url, .m4a)]
         model.exportMix()
         try await f.waitUntilIdle()
-        #expect(model.problem != nil && model.canEdit && model.isDirty)
+        #expect(model.problem != nil && model.canEdit && model.isDirty && model.exportProgress == nil)
         #expect(try Data(contentsOf: url) == original)
         model.problem = nil
         model.sources[clip.sourceID] = nil

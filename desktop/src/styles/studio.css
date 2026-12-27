@@ -328,6 +328,68 @@ dialog footer button { font-weight: 600; padding-inline: 18px }
 .lyricsEditor textarea { width: 100%; min-height: 120px; resize: none; flex: 1; font-size: 15px; line-height: 1.8; padding: 16px }
 .progress { width: 384px }
 progress { accent-color: var(--accent); width: 100%; height: 12px }
+
+/* Export keeps the same dialog and trailing anchor from the first frame through completion. */
+.exportProgress[open] { width: min(540px, calc(100% - 30px)); gap: 20px; padding: 28px }
+.exportHeader, .exportBody, .exportTiming, .exportActions { display: flex; align-items: center }
+.exportHeader { gap: 12px }
+.exportHeader:not(:has(button)) { padding-right: 44px }
+.exportIcon {
+  display: grid; place-items: center; flex: 0 0 40px; height: 40px; border-radius: 13px; corner-shape: squircle;
+  color: var(--blue); background: color-mix(in srgb, var(--blue) 12%, transparent)
+}
+.exportIcon svg { grid-area: 1 / 1; transition: opacity .2s ease-out, transform .2s ease-out }
+.exportIcon svg:last-child { stroke-width: 2.4 }
+.exportProgress:not(.completed) .exportIcon svg:last-child,
+.exportProgress.completed .exportIcon svg:first-child { opacity: 0; transform: scale(.8) }
+.exportHeader h2 { display: flex; flex: 1; align-items: baseline; font-size: 20px; white-space: nowrap }
+.exportHeader h2 span:first-child, .exportStatus h3 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.exportHeader h2 span:last-child { flex: none; color: var(--secondary); font-weight: 400 }
+.exportHeader button { width: 32px; padding: 0; color: var(--secondary); border-radius: 50% }
+.exportBody { height: 48px; gap: 16px }
+.exportStatus { min-width: 0; flex: 1 }
+.exportTiming {
+  margin-top: 5px; color: var(--secondary); gap: 6px; white-space: nowrap; font-variant-numeric: tabular-nums
+}
+.exportTiming span { margin-left: 8px }
+.exportTiming b { color: var(--ink); font-weight: 500 }
+.exportFocus { display: grid; align-items: center; justify-items: end; flex: none }
+.exportPercent, .exportActions { grid-area: 1 / 1 }
+.exportPercent {
+  font-weight: 500; font-size: 42px; font-variant-numeric: tabular-nums; line-height: 1;
+  transition: opacity .16s ease-out, transform .16s ease-out, visibility .16s
+}
+.exportPercent small { font-size: 20px; margin-left: 3px; font-weight: 500 }
+.completed .exportPercent { opacity: 0; transform: translateY(-4px); visibility: hidden }
+.exportActions { gap: 8px; animation: exportReveal .18s ease-out 60ms both }
+.exportActions button { height: 38px; border-radius: 100px; padding-inline: 15px }
+.exportActions button:first-child { border: 1px solid var(--edge) }
+.exportActions .primary { width: 104px }
+.completed .exportHeader button, .completed .exportStatus { animation: exportReveal .2s ease-out }
+.exportTrack {
+  height: 8px; border-radius: 8px; overflow: hidden;
+  background: color-mix(in srgb, var(--ink) 10%, transparent)
+}
+.exportTrack > div { position: relative; height: 100%; border-radius: inherit; background: var(--accent); overflow: hidden }
+.exportTrack > div::before, .exportTrack > div::after {
+  content: ''; position: absolute; transition: opacity .2s ease-out
+}
+.exportTrack > div::before {
+  inset: 0;
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--blue) 82%, white))
+}
+.exportTrack > div::after {
+  right: 1px; top: 1px; height: 6px; width: 6px; border-radius: 50%; background: rgb(255 255 255 / 94%);
+  box-shadow: -4px 0 10px 4px #ffffff52; animation: exportTip 1.25s ease-in-out infinite alternate
+}
+.completed .exportTrack > div::before, .completed .exportTrack > div::after { opacity: 0; animation: none }
+@keyframes exportTip { from { opacity: .78 } to { opacity: 1 } }
+@keyframes exportReveal { from { opacity: 0 } }
+@media (max-width: 520px) {
+  .exportBody { flex-direction: column; height: auto; align-items: stretch; gap: 10px }
+  .exportFocus { height: 48px }
+}
+
 .coverEditor { width: 932px; height: 672px; padding: 22px 24px }
 .coverFields { display: grid; grid-template-columns: 390px minmax(0,1fr); gap: 22px; min-height: 0; flex: 1 }
 .coverControls, .subtitles { display: flex; flex-direction: column; gap: 9px; min-height: 0; overflow: auto }

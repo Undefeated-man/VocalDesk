@@ -97,7 +97,8 @@ export function drawCover(canvas: HTMLCanvasElement, cover: Cover, t: number, du
 
 export async function exportCover(project: Project, assets: Assets, cover: Cover, mimeType: string, progress: Progress,
   previewMix?: Promise<AudioBuffer>) {
-  const mix = await (previewMix ?? fusionMix(project, assets, f => progress(f * 0.15)))
+  const mix = await (previewMix ?? fusionMix(project, assets, f => progress(f * 0.15, '正在渲染混音')))
+  progress(0.15, '正在准备封面')
   const canvas = document.createElement('canvas')
   ;[canvas.width, canvas.height] = ratios[cover.ratio]
   const video = cover.visual instanceof HTMLVideoElement ? cover.visual : undefined
@@ -133,13 +134,15 @@ export async function exportCover(project: Project, assets: Assets, cover: Cover
         const sec = ctx.currentTime - start
         try {
           drawCover(canvas, cover, sec, mix.duration)
-          progress(0.15 + 0.84 * Math.min(1, sec / mix.duration))
+          progress(0.15 + 0.84 * Math.min(1, sec / mix.duration), '正在编码视频与音频')
         } catch (error) { reject(error) }
       }, 1000 / 24)
     })
+    clearInterval(timer)
     if (!parts.length) throw new Error('未生成视频数据')
+    progress(0.99, '正在封装视频')
     const data = await new Blob(parts, { type: mimeType }).arrayBuffer()
-    progress(1)
+    progress(1, '正在封装视频')
     return data
   } finally {
     clearInterval(timer)

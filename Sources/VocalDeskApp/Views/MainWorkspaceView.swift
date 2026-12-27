@@ -15,7 +15,7 @@ struct MainWorkspaceView: View {
 
     var body: some View {
         @Bindable var workspace = model
-        let modal = model.calibrationID != nil || model.videoCoverEditor != nil
+        let modal = model.calibrationID != nil || model.videoCoverEditor != nil || model.exportProgress != nil
         VStack(spacing: Studio.gap) {
             TransportBarView(model: model, appearance: $appearance)
             if let advisory = model.devices?.advisories.first {
@@ -48,10 +48,11 @@ struct MainWorkspaceView: View {
         // Swap the editor and progress view in a single presentation. This avoids
         // competing AppKit sheets when a nested save panel finishes dismissing.
         .sheet(isPresented: Binding(get: { model.exportProgress != nil || model.videoCoverEditor != nil },
-                                    set: { _ in })) {
+                                    set: { if !$0 { model.dismissExportProgress() } })) {
             if let progress = model.exportProgress {
-                ExportProgressSheet(progress: progress)
+                ExportProgressSheet(model: model, progress: progress)
                     .preferredColorScheme(appearance.scheme)
+                    .presentationBackground(.clear)
                     .interactiveDismissDisabled(true)
             } else if let draft = model.videoCoverEditor {
                 VideoCoverExportSheet(model: model, draft: draft)
@@ -328,68 +329,5 @@ private struct CountInOverlay: View {
             }
             .padding(28).studioCard().shadow(color: Studio.ink.opacity(0.08), radius: 16, y: 5)
         }
-    }
-}
-
-private struct ExportProgressSheet: View {
-    let progress: WorkspaceViewModel.ExportProgressState
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let clamped = min(1.0, max(0.0, progress.fraction))
-        let percent = Int((clamped * 100).rounded())
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 12) {
-                Image(systemName: "waveform.path.ecg")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(Studio.blue)
-                    .frame(width: 36, height: 36)
-                    .background(Studio.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(progress.title)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Studio.ink)
-                    Text(progress.detail)
-                        .font(.system(size: 13))
-                        .foregroundStyle(Studio.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Spacer(minLength: 8)
-                Text("\(percent)%")
-                    .font(.system(size: 18, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(Studio.ink)
-            }
-
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule(style: .continuous)
-                        .fill(Studio.ink.opacity(0.10))
-                    Capsule(style: .continuous)
-                        .fill(Studio.selectedSegment)
-                        .frame(width: max(12, proxy.size.width * clamped))
-                        .animation(.easeOut(duration: 0.14), value: clamped)
-                }
-            }
-            .frame(height: 10)
-
-            Text("离线渲染完成后将自动关闭本窗口")
-                .font(.system(size: 12))
-                .foregroundStyle(Studio.secondary)
-        }
-        .padding(26)
-        .frame(width: 440)
-        .background {
-            LinearGradient(
-                colors: colorScheme == .dark
-                    ? [Color(red: 0.085, green: 0.112, blue: 0.165), Color(red: 0.065, green: 0.088, blue: 0.132)]
-                    : [Color(red: 0.99, green: 0.995, blue: 1.0), Color(red: 0.955, green: 0.965, blue: 0.982)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        }
-        .font(Studio.body)
-        .foregroundStyle(Studio.ink)
     }
 }

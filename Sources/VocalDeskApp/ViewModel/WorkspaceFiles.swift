@@ -36,7 +36,10 @@ extension WorkspaceViewModel {
                 return true
             } catch {
                 busy = nil
-                exportProgress = nil
+                if exportProgress?.phase == .running {
+                    exportProgress = nil
+                    if error is CancellationError { return false }
+                }
                 report(error)
                 return false
             }
@@ -165,21 +168,10 @@ extension WorkspaceViewModel {
         let mix = draft.mix
         draft.stopPreview()
         let plan = draft.snapshot
-        let title = "正在导出字幕封面视频（MP4）"
         draft.error = nil
-        exportProgress = ExportProgressState(title: title, detail: "正在渲染混音", fraction: 0)
-        runIO(title) { [self] in
-            try VideoCoverExporter().exportVideo(snapshot: plan, config: config, to: url, preparedMix: mix) { fraction, stage in
-                Task { @MainActor [weak self] in
-                    guard let self, self.videoCoverEditor === draft, let current = self.exportProgress,
-                          fraction >= current.fraction else { return }
-                    self.exportProgress = ExportProgressState(title: title, detail: stage, fraction: fraction)
-                }
-            }
-        } completion: { [self] _ in
-            exportProgress = nil
-            videoCoverEditor = nil
-            message = "已导出 \(url.lastPathComponent)"
+        runExport("正在导出字幕封面视频（MP4）", to: url, detail: mix == nil ? "正在渲染混音" : "正在准备封面") { update in
+            try VideoCoverExporter().exportVideo(snapshot: plan, config: config, to: url, preparedMix: mix, progress: update)
+            return "已导出 \(url.lastPathComponent)"
         }
     }
 
@@ -192,22 +184,13 @@ extension WorkspaceViewModel {
         panels.request(.export(name: suggestedExportName(format: initial), format: initial, directory: directory)) { [self] reply in
             guard case .export(let url, let format) = reply else { return }
             let formatLabel = format.rawValue.uppercased()
-            exportProgress = ExportProgressState(
-                title: "正在导出融合混音（\(formatLabel)）",
-                detail: url.lastPathComponent,
-                fraction: 0
-            )
-            runIO("正在导出 \(formatLabel)") {
+            runExport("正在导出融合混音（\(formatLabel)）", to: url, detail: "正在准备混音") { update in
                 let plan = RenderSnapshot(project: current, sources: buffers)
                 guard plan.endFrame > 0 else { throw AudioError.emptyAudio }
                 try OfflineExporter().export(snapshot: plan, to: url, format: format) { fraction in
-                    Task { @MainActor [weak self] in
-                        self?.exportProgress?.fraction = fraction
-                    }
+                    update(fraction, "正在渲染混音")
                 }
-            } completion: { [self] _ in
-                exportProgress = nil
-                message = "已导出 \(url.lastPathComponent)"
+                return "已导出 \(url.lastPathComponent)"
             }
         }
     }
@@ -223,30 +206,18 @@ extension WorkspaceViewModel {
             guard case .exportStems(let rootDir, let format, let includeFX) = reply else { return }
             let targetDir = rootDir.appendingPathComponent(folderName, isDirectory: true)
             let formatLabel = format.rawValue.uppercased()
-            exportProgress = ExportProgressState(
-                title: "正在导出全部分轨（\(formatLabel)）",
-                detail: "正在准备轨道…",
-                fraction: 0
-            )
-            runIO("正在导出分轨（\(formatLabel)）") {
+            runExport("正在导出全部分轨（\(formatLabel)）", to: targetDir, isDirectory: true,
+                      detail: "正在准备轨道") { update in
                 let plan = RenderSnapshot(project: current, sources: buffers)
-                return try OfflineExporter().exportStems(
+                let urls = try OfflineExporter().exportStems(
                     snapshot: plan,
                     toDirectory: targetDir,
                     format: format,
                     includeEffects: includeFX
                 ) { fraction, trackName, currentIdx, total in
-                    Task { @MainActor [weak self] in
-                        self?.exportProgress = ExportProgressState(
-                            title: "正在导出全部分轨（\(formatLabel)）",
-                            detail: "第 \(currentIdx) / \(total) 轨 · \(trackName)",
-                            fraction: fraction
-                        )
-                    }
+                    update(fraction, "第 \(currentIdx) / \(total) 轨 · \(trackName)")
                 }
-            } completion: { [self] urls in
-                exportProgress = nil
-                message = "已导出 \(urls.count) 条分轨至「\(targetDir.lastPathComponent)」"
+                return "已导出 \(urls.count) 条分轨至「\(targetDir.lastPathComponent)」"
             }
         }
     }

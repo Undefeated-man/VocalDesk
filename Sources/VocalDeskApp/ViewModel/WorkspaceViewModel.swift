@@ -55,7 +55,7 @@ final class WorkspaceViewModel {
         if capture.isPresented { return true }
         #endif
         return !workspaceIsKey || panels.isPresenting || calibrationID != nil || problem != nil || lyricsEditor != nil
-            || videoCoverEditor != nil || appearancePresented || timelineDragging || busy != nil
+            || videoCoverEditor != nil || exportProgress != nil || appearancePresented || timelineDragging || busy != nil
     }
 
     func setFocus(_ field: Field, active: Bool, commit: (() -> Void)? = nil) {
@@ -91,14 +91,10 @@ final class WorkspaceViewModel {
     var zoom = 6.0
     var pixelsPerSecond: Double { pow(2, zoom) }
     static let zoomRange = 2.0...10.0
-    struct ExportProgressState: Equatable {
-        var title: String
-        var detail: String
-        var fraction: Double
-    }
-
     var busy: String?
     var exportProgress: ExportProgressState?
+    @ObservationIgnored let openOutput: @MainActor (URL) -> Bool
+    @ObservationIgnored let revealOutput: @MainActor (URL) -> Void
     var message: String?
     var problem: String?
     @ObservationIgnored let defaults: UserDefaults
@@ -143,9 +139,13 @@ final class WorkspaceViewModel {
     }
 
     init(panels: StudioPanels? = nil, defaults: UserDefaults = .standard,
-         scratchRoot: URL = FileManager.default.temporaryDirectory) {
+         scratchRoot: URL = FileManager.default.temporaryDirectory,
+         openOutput: @escaping @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) },
+         revealOutput: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }) {
         self.panels = panels ?? StudioPanels()
         self.defaults = defaults
+        self.openOutput = openOutput
+        self.revealOutput = revealOutput
         scratch = scratchRoot.appendingPathComponent("VocalDesk-\(UUID())", isDirectory: true)
         tempCacheRetention = TempCacheRetention(rawValue: defaults.integer(forKey: "tempCacheRetentionHours")) ?? .onQuit
         let initial = StudioPreferences.makeConfiguredStudioProject(defaults: defaults)
@@ -166,7 +166,7 @@ final class WorkspaceViewModel {
     var canStop: Bool { isRecording || playing || playhead != 0 }
     var canEdit: Bool {
         busy == nil && !isRecording && calibrationID == nil && lyricsEditor == nil
-            && videoCoverEditor == nil && !panels.isPresenting
+            && videoCoverEditor == nil && exportProgress == nil && !panels.isPresenting
     }
     var canUndo: Bool { canEdit && history.canUndo }
     var canRedo: Bool { canEdit && history.canRedo }

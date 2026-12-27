@@ -2,7 +2,7 @@ import { installProcessors, LOOKAHEAD, scheduleTrack } from './AudioEngine'
 import { RATE, audible, createTrack, endFrame, type Assets, type Project, type Track } from './TimelineModel'
 import { irSeconds } from './VocalFX'
 
-export type Progress = (fraction: number) => void
+export type Progress = (fraction: number, stage?: string) => void
 
 export function renderFrames(tracks: Track[]) {
   let length = 0
@@ -67,9 +67,10 @@ export async function exportStems(p: Project, assets: Assets, progress: Progress
   if (!tracks.length) throw new Error('没有可导出的分轨')
   for (let i = 0; i < tracks.length; i++) {
     const track = tracks[i]
-    const buffer = await render([track], assets, length, x => progress((i + x * 0.95) / tracks.length))
+    const stage = '第 ' + (i + 1) + ' / ' + tracks.length + ' 轨 · ' + track.name
+    const buffer = await render([track], assets, length, x => progress((i + x * 0.95) / tracks.length, stage))
     await write(String(i + 1).padStart(2, '0') + '-' + track.name, encodeWav(buffer))
-    progress((i + 1) / tracks.length)
+    progress((i + 1) / tracks.length, stage)
   }
 }
 
