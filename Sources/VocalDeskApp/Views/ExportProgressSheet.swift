@@ -4,6 +4,7 @@ struct ExportProgressSheet: View {
     let model: WorkspaceViewModel
     let progress: WorkspaceViewModel.ExportProgressState
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.colorScheme) private var colorScheme
 
     private var done: Bool { progress.isCompleted }
     private var transition: Animation? { reduced ? nil : .easeOut(duration: 0.2) }
@@ -144,46 +145,112 @@ struct ExportProgressSheet: View {
 
     private var track: some View {
         GeometryReader { bounds in
-            let width = bounds.size.width * progress.fraction
-            Studio.selectedSegment
-                .overlay {
-                    if !done {
-                        LinearGradient(colors: [Studio.selectedSegment, Studio.blue.mix(with: .white, by: 0.18)],
-                                       startPoint: .leading, endPoint: .trailing)
-                            .overlay(alignment: .trailing) {
-                                if width > 0 {
-                                    ExportTip(reduced: reduced)
-                                }
-                            }
-                    }
+            let clamped = min(1.0, max(0.0, progress.fraction))
+            let width = max(clamped > 0 ? 8 : 0, bounds.size.width * clamped)
+            let runningBeam = LinearGradient(
+                stops: [
+                    .init(color: Color(red: 0.17, green: 0.35, blue: 0.86), location: 0.0),
+                    .init(color: Color(red: 0.25, green: 0.50, blue: 0.98), location: 0.58),
+                    .init(color: Color(red: 0.62, green: 0.80, blue: 1.00), location: 0.84),
+                    .init(color: Color(red: 0.91, green: 0.96, blue: 1.00), location: 0.95),
+                    .init(color: .white, location: 1.0)
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            let settledBeam = LinearGradient(
+                colors: [
+                    Color(red: 0.17, green: 0.35, blue: 0.86),
+                    Studio.selectedSegment
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Studio.ink.opacity(0.10))
+
+                if !done && width > 0 {
+                    ExportBeamBloom(isDark: colorScheme == .dark, reduced: reduced)
+                        .position(x: max(12, width - 6), y: 4)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
                 }
-                .animation(transition, value: done)
-                .frame(width: width)
+
+                ZStack {
+                    settledBeam
+                    runningBeam
+                        .opacity(done ? 0 : 1)
+                }
+                .frame(width: width, height: 8)
                 .clipShape(Capsule())
+                .shadow(
+                    color: done
+                        ? .clear
+                        : Color(red: 0.32, green: 0.60, blue: 1.0).opacity(colorScheme == .dark ? 0.45 : 0.24),
+                    radius: 8,
+                    x: 0,
+                    y: 0
+                )
+            }
+            .animation(reduced ? nil : .easeOut(duration: 0.18), value: clamped)
+            .animation(transition, value: done)
         }
         .frame(height: 8)
-        .background(Studio.ink.opacity(0.10), in: Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(done ? "导出完成" : progress.title)
         .accessibilityValue("\(progress.percent)%")
     }
 }
 
-private struct ExportTip: View {
+private struct ExportBeamBloom: View {
+    let isDark: Bool
     let reduced: Bool
 
     var body: some View {
-        ZStack(alignment: .trailing) {
-            let glow = LinearGradient(colors: [.clear, .white], startPoint: .leading, endPoint: .trailing)
-            if reduced {
-                glow.opacity(0.3)
-            } else {
-                glow.phaseAnimator([false, true]) { content, lit in
-                    content.opacity(lit ? 0.42 : 0.22)
-                } animation: { _ in .easeInOut(duration: 1.25) }
-            }
-            Circle().fill(.white.opacity(0.94)).frame(width: 6, height: 6).padding(.trailing, 1)
+        let halo = ZStack {
+            Ellipse()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            Color(red: 0.30, green: 0.58, blue: 1.0).opacity(isDark ? 0.50 : 0.26),
+                            Color(red: 0.24, green: 0.48, blue: 0.98).opacity(isDark ? 0.16 : 0.08),
+                            .clear
+                        ],
+                        center: .center,
+                        startRadius: 2,
+                        endRadius: 48
+                    )
+                )
+                .frame(width: 96, height: 38)
+                .blur(radius: 10)
+
+            Ellipse()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            Color.white.opacity(isDark ? 0.78 : 0.48),
+                            Color(red: 0.55, green: 0.78, blue: 1.0).opacity(isDark ? 0.32 : 0.18),
+                            .clear
+                        ],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: 20
+                    )
+                )
+                .frame(width: 38, height: 15)
+                .blur(radius: 4.5)
         }
-        .frame(width: 34, height: 8)
+
+        if reduced {
+            halo
+        } else {
+            halo.phaseAnimator([false, true]) { content, lit in
+                content.opacity(lit ? 1.0 : 0.82)
+            } animation: { _ in
+                .easeInOut(duration: 1.7)
+            }
+        }
     }
 }

@@ -367,23 +367,35 @@ progress { accent-color: var(--accent); width: 100%; height: 12px }
 .exportActions .primary { width: 104px }
 .completed .exportHeader button, .completed .exportStatus { animation: exportReveal .2s ease-out }
 .exportTrack {
-  height: 8px; border-radius: 8px; overflow: hidden;
+  position: relative; height: 8px; border-radius: 999px;
   background: color-mix(in srgb, var(--ink) 10%, transparent)
 }
-.exportTrack > div { position: relative; height: 100%; border-radius: inherit; background: var(--accent); overflow: hidden }
+.exportTrack > div {
+  position: relative; height: 100%; border-radius: inherit;
+  background: linear-gradient(90deg, #2b59db 0%, #4080fa 58%, #9ecbff 84%, #e8f4ff 95%, #ffffff 100%);
+  box-shadow: 0 0 12px rgb(82 153 255 / 42%);
+  transition: width 180ms cubic-bezier(.22, 1, .36, 1), background .24s ease-out, box-shadow .24s ease-out
+}
 .exportTrack > div::before, .exportTrack > div::after {
-  content: ''; position: absolute; transition: opacity .2s ease-out
+  content: ''; position: absolute; top: 50%; transform: translateY(-50%);
+  border-radius: 50%; pointer-events: none; transition: opacity .24s ease-out
 }
 .exportTrack > div::before {
-  inset: 0;
-  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--blue) 82%, white))
+  right: -20px; width: 92px; height: 36px; z-index: -1;
+  background: radial-gradient(ellipse at center, rgb(77 148 255 / 50%) 0%, rgb(61 122 250 / 16%) 55%, transparent 100%);
+  filter: blur(10px); animation: exportTip 1.7s ease-in-out infinite alternate
 }
 .exportTrack > div::after {
-  right: 1px; top: 1px; height: 6px; width: 6px; border-radius: 50%; background: rgb(255 255 255 / 94%);
-  box-shadow: -4px 0 10px 4px #ffffff52; animation: exportTip 1.25s ease-in-out infinite alternate
+  right: -6px; width: 34px; height: 14px;
+  background: radial-gradient(ellipse at center, rgb(255 255 255 / 78%) 0%, rgb(140 199 255 / 32%) 55%, transparent 100%);
+  filter: blur(4.5px); animation: exportTip 1.7s ease-in-out infinite alternate
+}
+.completed .exportTrack > div {
+  background: linear-gradient(90deg, #2b59db 0%, var(--accent) 100%);
+  box-shadow: none
 }
 .completed .exportTrack > div::before, .completed .exportTrack > div::after { opacity: 0; animation: none }
-@keyframes exportTip { from { opacity: .78 } to { opacity: 1 } }
+@keyframes exportTip { from { opacity: .82 } to { opacity: 1 } }
 @keyframes exportReveal { from { opacity: 0 } }
 @media (max-width: 520px) {
   .exportBody { flex-direction: column; height: auto; align-items: stretch; gap: 10px }
