@@ -43,8 +43,13 @@ final class WorkspaceViewModel {
     let panels: StudioPanels
     var lyricsEditor: LyricsDraft?
     var videoCoverEditor: VideoCoverDraft? {
-        willSet {
-            if videoCoverEditor !== newValue { videoCoverEditor?.stopPreview() }
+        didSet {
+            guard let draft = oldValue, draft !== videoCoverEditor else { return }
+            draft.stopPreview()
+            // Cancel, Escape and successful export all end the same edit. A cancelled
+            // destination panel or failed export leaves the draft open for retry.
+            guard videoCoverEditor == nil, draft.config != draft.initialConfig else { return }
+            commit { $0.videoCover = draft.config }
         }
     }
     var appearancePresented = false
@@ -404,6 +409,10 @@ final class WorkspaceViewModel {
 
     func edit(mixerID: UUID? = nil, _ change: (inout Project) -> Void) {
         guard canEdit else { return }
+        commit(mixerID: mixerID, change)
+    }
+
+    private func commit(mixerID: UUID? = nil, _ change: (inout Project) -> Void) {
         var next = project
         change(&next)
         guard next != project else { return }
@@ -427,7 +436,7 @@ final class WorkspaceViewModel {
         let changedLyrics = project.lyrics != next.lyrics
         var previous = project
         previous.lyrics = next.lyrics
-        let audioUnchanged = changedLyrics && previous == next
+        previous.videoCover = next.videoCover
         project = next
         if changedLyrics {
             timedLyrics = next.lyrics?.hasTimestamps == true
@@ -438,7 +447,7 @@ final class WorkspaceViewModel {
         if selectedClip == nil { selectedClipID = nil }
         if let id = inspectorID, track(id) == nil { inspectorID = nil }
         message = nil
-        guard !audioUnchanged, let graph else { return }
+        guard let graph, previous != next else { return }
         do {
             if let id = mixerID, let track = track(id) {
                 try graph.updateMixer(trackID: id, isMuted: track.isMuted, isSolo: track.isSolo,

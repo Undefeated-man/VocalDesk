@@ -24,7 +24,7 @@ extension WorkspaceViewModel {
     /// Keep disk I/O, conversion, waveform generation and offline rendering off
     /// the UI thread. Lock edits until the result is committed to this document.
     @discardableResult
-    func runIO<T: Sendable>(_ label: String, work: @escaping @Sendable () throws -> T,
+    func runIO<T: Sendable>(_ label: String, work: @escaping @Sendable () async throws -> T,
                             completion: @escaping (T) -> Void) -> Task<Bool, Never>? {
         guard busy == nil else { return nil }
         busy = label
@@ -140,12 +140,29 @@ extension WorkspaceViewModel {
         runIO("正在准备分屏字幕") {
             let snapshot = RenderSnapshot(project: current, sources: buffers)
             guard snapshot.endFrame > 0 else { throw AudioError.emptyAudio }
-            let screens = SubtitleTimelineBuilder.autoGenerate(
+            let config = current.videoCover ?? VideoCoverConfig(title: title, screens: SubtitleTimelineBuilder.autoGenerate(
                 lyrics: current.lyrics, totalDurationSec: Double(snapshot.endFrame) / Project.renderSampleRate,
-                fallbackTitle: title)
-            return (snapshot, VideoCoverConfig(title: title, screens: screens))
-        } completion: { [self] snapshot, config in
-            videoCoverEditor = VideoCoverDraft(snapshot: snapshot, config: config)
+                fallbackTitle: title))
+            let image = try? config.coverImageURL.map(VideoCoverRenderer.loadCover)
+            var thumbnail: CGImage?
+            if let url = config.backgroundVideoURL {
+                thumbnail = try? await VideoCoverRenderer.videoThumbnail(at: url)
+            }
+            return (snapshot, config, image, thumbnail)
+        } completion: { [self] snapshot, stored, image, thumbnail in
+            // Fall back only in the draft. An unplugged drive should not dirty the project.
+            var config = stored
+            if config.coverImageURL != nil && image == nil {
+                config.coverImageURL = nil
+                if config.backgroundStyle == .customImage { config.backgroundStyle = .vinyl }
+            }
+            if config.backgroundVideoURL != nil && thumbnail == nil {
+                config.backgroundVideoURL = nil
+                if config.backgroundStyle == .customVideo { config.backgroundStyle = .vinyl }
+            }
+            let draft = VideoCoverDraft(snapshot: snapshot, config: config, cover: image, videoThumbnail: thumbnail)
+            if config != stored { draft.error = "无法读取原封面素材，可重新选择图片或视频。" }
+            videoCoverEditor = draft
         }
     }
 
@@ -314,6 +331,15 @@ extension Project {
     /// Validate identifiers and ranges before using document data as view keys
     /// or converting coordinates to signed sample positions.
     func validateTimeline() throws {
+        var screenIDs = Set<UUID>()
+        var previousStart = 0.0
+        for screen in videoCover?.screens ?? [] {
+            guard screenIDs.insert(screen.id).inserted, screen.startSec >= previousStart,
+                  screen.durationSec >= 0, screen.endSec < Double(Int64.max) / Project.renderSampleRate else {
+                throw ProjectPersistence.Failure.invalidPackage
+            }
+            previousStart = screen.startSec
+        }
         var trackIDs = Set<UUID>()
         var clipIDs = Set<UUID>()
         let lengths = Dictionary(uniqueKeysWithValues: assets.map { ($0.id, $0.frameCount) })

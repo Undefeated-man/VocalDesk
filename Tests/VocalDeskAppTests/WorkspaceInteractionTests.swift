@@ -57,6 +57,12 @@ private final class Fixture {
         root.appendingPathComponent(name + ".vocaldesk", isDirectory: true)
     }
 
+    func openCover() async throws -> VideoCoverDraft {
+        model.openVideoCoverExport()
+        try await waitUntilIdle()
+        return try #require(model.videoCoverEditor)
+    }
+
     func seedClip() -> (track: UUID, clip: Clip) {
         let source = UUID()
         let clip = Clip(sourceID: source, name: "素材", srcStartFrame: 10, lengthFrames: 900,
@@ -73,6 +79,122 @@ private final class Fixture {
 
 @MainActor
 struct WorkspaceInteractionTests {
+    @Test func coverEditsSurviveCloseMixChangesAndExplicitReflow() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let model = f.model
+        let id = UUID()
+        let track = Track(name: "人声", clips: [Clip(sourceID: id, lengthFrames: 6 * 48_000)])
+        var lyrics = LyricsDocument()
+        lyrics.applyRawText("[00:01.00]甲\n[00:03.00]乙")
+        model.reset(to: Project(tracks: [track], lyrics: lyrics), url: nil,
+                    buffers: [id: StereoBuffer(mono: Array(repeating: 0.1, count: 6 * 48_000))])
+        let draft = try await f.openCover()
+        draft.adjust(draft.config.screens[0], by: 0.125)
+        draft.config.screens[0].text = "改"
+        draft.fontStyle = .songti
+        draft.backgroundStyle = .luminousFlow
+        draft.title = "歌名"
+        draft.config.subtitle = "艺人"
+        draft.config.aspectRatio = .square1x1
+        draft.config.backdropDimming = 0.63
+        let tuned = draft.config
+        #expect(tuned.screens.map(\.startSec) == [1, 3.125])
+        model.videoCoverEditor = nil
+        #expect(model.project.videoCover == tuned && model.isDirty && model.canUndo)
+        model.undo()
+        #expect(model.project.videoCover == nil && !model.isDirty && !model.canUndo)
+
+        let preview = try await f.openCover()
+        preview.selectScreen(preview.config.screens[1].id, audition: true)
+        #expect(preview.previewPlaying)
+        model.videoCoverEditor = nil
+        #expect(!model.isDirty && !model.canUndo && model.canRedo)
+        model.redo()
+        model.updateFX(on: track.id) {
+            $0.reverb.isEnabled = true
+            $0.reverb.wetDryMix = 30
+        }
+        let reopened = try await f.openCover()
+        #expect(reopened.config == tuned)
+        reopened.fitToAudio()
+        #expect(reopened.config.screens.map(\.startSec) == [1, 3.5])
+        #expect(reopened.config.screens.map(\.durationSec) == [2.5, 2.5])
+        #expect(reopened.config.screens.map(\.text) == ["改", "乙"])
+        model.videoCoverEditor = nil
+        #expect(model.project.videoCover == reopened.config)
+        model.undo()
+        #expect(model.project.videoCover == tuned && model.project.tracks[0].fxState.reverb.wetDryMix == 30)
+    }
+
+    @Test func completedExportRestoresCoverAndMissingMediaDoesNotDirtyProject() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let model = f.model
+        _ = f.seedClip()
+        let draft = try await f.openCover()
+        draft.adjust(draft.config.screens[0], by: 0.5)
+        draft.fontStyle = .xiaolai
+        draft.backgroundStyle = .customImage
+        let imageURL = f.root.appendingPathComponent("封面 01.png")
+        let image = try VideoCoverRenderer.preview(config: draft.config, image: nil, text: "封面")
+        let destination = try #require(CGImageDestinationCreateWithURL(imageURL as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        try #require(CGImageDestinationFinalize(destination))
+        f.replies = [.files([imageURL])]
+        draft.chooseCover(using: f.panels)
+        try await f.waitUntilIdle()
+        let tuned = draft.config
+        let output = f.root.appendingPathComponent("试听.mp4")
+        // Exercise the completion path independently of hardware codec availability.
+        model.runExport("导出字幕封面视频", to: output, detail: "正在准备封面") { _ in
+            try Data([1]).write(to: output)
+            return "已导出"
+        }
+        try await f.waitUntilIdle()
+        #expect(model.exportProgress?.isCompleted == true && model.videoCoverEditor == nil)
+        #expect(model.project.videoCover == tuned)
+        model.dismissExportProgress()
+        let reopened = try await f.openCover()
+        #expect(reopened.config == tuned && reopened.previewImage != nil)
+        model.videoCoverEditor = nil
+        model.undo()
+        #expect(model.project.videoCover == nil)
+        model.redo()
+
+        let package = f.project("已保存")
+        try ProjectPersistence().save(model.project, sources: model.sources, to: package)
+        let loaded = try ProjectPersistence().load(from: package)
+        model.reset(to: loaded.project, url: package, buffers: loaded.sources)
+        let fromDisk = try await f.openCover()
+        #expect(fromDisk.config == tuned && fromDisk.previewImage != nil)
+        model.videoCoverEditor = nil
+        #expect(!model.isDirty && !model.canUndo)
+        try FileManager.default.removeItem(at: imageURL)
+        let fallback = try await f.openCover()
+        #expect(fallback.config.coverImageURL == nil && fallback.backgroundStyle == .vinyl)
+        #expect(fallback.config.screens == tuned.screens && fallback.fontStyle == tuned.fontStyle)
+        #expect(fallback.canExport && fallback.error != nil)
+        model.videoCoverEditor = nil
+        #expect(model.project.videoCover == tuned && !model.isDirty && !model.canUndo)
+    }
+
+    @Test func missingMovieAndEmptySubtitlesOpenWithoutRegeneration() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let model = f.model
+        _ = f.seedClip()
+        var project = model.project
+        project.videoCover = VideoCoverConfig(title: "无字幕", screens: [], backgroundStyle: .customVideo,
+                                              backgroundVideoURL: f.root.appendingPathComponent("已移动.mov"))
+        model.reset(to: project, url: nil, buffers: model.sources)
+        let draft = try await f.openCover()
+        #expect(draft.config.screens.isEmpty && draft.config.title == "无字幕")
+        #expect(draft.backgroundVideoURL == nil && draft.backgroundStyle == .vinyl && draft.canExport)
+        model.videoCoverEditor = nil
+        #expect(model.project == project && !model.isDirty && !model.canUndo)
+    }
+
     @Test func videoCoverDraftKeepsProjectAndPanelCancellationIndependent() async throws {
         let f = try Fixture()
         defer { f.cleanup() }

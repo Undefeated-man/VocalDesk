@@ -5,7 +5,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { CoverEditor } from '../components/CoverEditor'
 import { RATE, createClip, createProject } from '../audio/TimelineModel'
 import { fusionMix } from '../audio/OfflineMixdown'
-import { drawCover } from '../audio/VideoCoverExporter'
+import { drawCover, exportCover } from '../audio/VideoCoverExporter'
+import { SubtitleTimelineBuilder } from '../audio/LyricsModel'
 import { useStudio, type Studio } from '../useStudio'
 
 vi.mock('../audio/OfflineMixdown', async importOriginal => ({
@@ -13,7 +14,7 @@ vi.mock('../audio/OfflineMixdown', async importOriginal => ({
 }))
 vi.mock('../audio/VideoCoverExporter', async importOriginal => ({
   ...await importOriginal<typeof import('../audio/VideoCoverExporter')>(),
-  drawCover: vi.fn(), videoFormat: () => ({ extension: 'mp4' })
+  drawCover: vi.fn(), exportCover: vi.fn(), videoFormat: () => ({ extension: 'mp4' })
 }))
 
 class Source {
@@ -66,6 +67,42 @@ async function mount() {
   await act(async () => root.render(<CoverEditor s={studio}/>))
 }
 
+async function mountSavedStudio() {
+  const lyrics = studio.project.lyrics.rawText
+  const beginExport = vi.fn<Desk['beginExport']>().mockResolvedValue({
+    path: '/tmp/夜航.mp4', fileName: '夜航.mp4', folderPath: '/tmp', isDirectory: false
+  })
+  vi.stubGlobal('matchMedia', () => ({ matches: false }))
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem() {} })
+  vi.stubGlobal('desk', {
+    setTheme: async () => false, onDark() {}, onCommand() {},
+    beginSave: async () => true, appendAudio: async () => {}, finishProject: async () => {},
+    beginExport, writeOutput: async () => {}, endExport: async () => 8, dismissExport: async () => {}
+  })
+  vi.mocked(exportCover).mockResolvedValue(new ArrayBuffer(8))
+  function Host() {
+    studio = useStudio()
+    return studio.sheet === 'video' ? <CoverEditor s={studio}/> : null
+  }
+  await act(async () => root.render(<Host/>))
+  studio.assets.set('take', { duration: 6, sampleRate: RATE, length: RATE * 6, numberOfChannels: 1,
+    getChannelData: () => new Float32Array(RATE * 6), copyFromChannel: vi.fn(), copyToChannel: vi.fn() })
+  await act(async () => studio.edit(p => {
+    p.tracks[0].clips.push(createClip('take', '试音', RATE * 6))
+    p.lyrics.rawText = lyrics
+  }))
+  await act(async () => studio.command('save'))
+  expect(studio.dirty).toBe(false)
+  await act(async () => studio.command('video'))
+  return beginExport
+}
+
+const input = async (selector: string, value: string) => act(async () => {
+  const field = element(selector)
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value)
+  field.dispatchEvent(new Event('input', { bubbles: true }))
+})
+
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   clock = new Clock()
@@ -94,6 +131,155 @@ afterEach(async () => {
   vi.restoreAllMocks()
   vi.clearAllMocks()
   vi.unstubAllGlobals()
+})
+
+it.each(['cancel', 'escape', 'export'])('restores exact edits after %s, undo/redo and a new mix', async action => {
+  const generate = vi.spyOn(SubtitleTimelineBuilder, 'autoGenerate')
+  await mountSavedStudio()
+  const original = studio.project
+  await click('[aria-label="画面比例"] button:nth-child(2)')
+  await click('[aria-label="封面背景"] button:nth-child(2)')
+  await click('[aria-label="字幕字体"] button:nth-child(3)')
+  await input('[aria-label="标题"]', '夜航')
+  await input('[aria-label="演唱者"]', '艺人')
+  await input('.coverControls .range input', '63')
+  await input('[aria-label="第 1 屏字幕"]', '改过的词')
+  const duration = element('[aria-label="第 1 屏时长"]') as HTMLInputElement
+  duration.focus()
+  duration.value = '2.1375'
+  if (action === 'escape') await key(duration, 'Escape')
+  else if (action === 'cancel') await click('footer button')
+  else {
+    await click('footer .primary')
+    expect(studio.exportProgress?.phase).toBe('completed')
+    expect(vi.mocked(exportCover).mock.lastCall?.[2].screens).toEqual(studio.project.videoCover?.screens)
+    await act(async () => studio.dismissExportProgress())
+  }
+  expect(studio.sheet).toBeUndefined()
+  expect(studio.dirty).toBe(true)
+  const tuned = studio.project.videoCover!
+  expect(tuned).toEqual({
+    ratio: '9:16', font: '宋体', background: '流光律动', title: '夜航', subtitle: '艺人', dimming: 0.63,
+    screens: [
+      { text: '改过的词', startSec: 1, durationSec: 2.1375 },
+      { text: '乙', startSec: 1 + 2.1375, durationSec: 2 },
+      { text: '丙', startSec: 1 + 2.1375 + 2, durationSec: 1 }
+    ]
+  })
+  await act(async () => studio.undo())
+  expect(studio.project).toBe(original)
+  expect(studio.dirty).toBe(false)
+  await act(async () => studio.undo(true))
+  await act(async () => studio.update(studio.track.id, t => {
+    t.fx.reverb.enabled = true
+    t.fx.reverb.wet = 30
+  }, 'mix'))
+  await act(async () => studio.command('video'))
+  expect(generate).toHaveBeenCalledOnce()
+  expect(vi.mocked(drawCover).mock.lastCall?.[1]).toEqual(tuned)
+  expect(element('[aria-label="字幕字体"] .primary').textContent).toBe('宋体')
+  const rearrange = Array.from(document.querySelectorAll<HTMLButtonElement>('.subtitles button'))
+    .find(button => button.textContent === '按音频自动重排')!
+  await act(async () => rearrange.click())
+  await click('footer button')
+  expect(studio.project.videoCover?.screens.map(line => line.startSec)).toEqual([1, 3, 5])
+  expect(studio.project.videoCover?.font).toBe(tuned.font)
+  expect(tuned.screens[1].startSec).toBe(1 + 2.1375)
+})
+
+it('keeps audition, reverted changes and cancelled export panels out of project history', async () => {
+  const beginExport = await mountSavedStudio()
+  const original = studio.project
+  await click(lineButton(2))
+  await click('[aria-label="字幕字体"] button:last-child')
+  await click('[aria-label="字幕字体"] button:first-child')
+  await click('footer button')
+  expect(studio.project).toBe(original)
+  expect(studio.dirty).toBe(false)
+  await act(async () => studio.command('video'))
+  await click(rows + ' [aria-label="延长0.5s"]')
+  beginExport.mockResolvedValueOnce(null)
+  await click('footer .primary')
+  expect(studio.sheet).toBe('video')
+  expect(studio.project).toBe(original)
+  await click('footer button')
+  expect(studio.project.videoCover?.screens[1].startSec).toBe(3.5)
+  await act(async () => studio.undo())
+  expect(studio.project).toBe(original)
+  await act(async () => studio.command('video'))
+  await click(lineButton(1))
+  await key(element('dialog'), 'Escape')
+  expect(studio.canRedo).toBe(true)
+  expect(studio.dirty).toBe(false)
+})
+
+it.each(['image', 'video'])('recreates local %s and font resources across save, mix and reopen', async kind => {
+  const revoke = vi.fn()
+  const create = vi.fn().mockReturnValueOnce('blob:first').mockReturnValueOnce('blob:second')
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = create
+    static revokeObjectURL = revoke
+  })
+  vi.stubGlobal('Image', class { decode = async () => {} })
+  vi.spyOn(HTMLMediaElement.prototype, 'src', 'set').mockImplementation(function (this: HTMLMediaElement) {
+    this.dispatchEvent(new Event('loadeddata'))
+  })
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  vi.stubGlobal('FontFace', class {
+    constructor(readonly family: string) {}
+    async load() { return this }
+  })
+  const fonts = new Set<FontFace>()
+  Object.defineProperty(document, 'fonts', { configurable: true, value: fonts })
+  const choose = async (selector: string, file: File) => act(async () => {
+    const field = element(selector)
+    Object.defineProperty(field, 'files', { value: [file] })
+    field.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  const mediaFile = new File([], kind === 'image' ? '封面.png' : '背景.mp4')
+  const fontFile = new File([], '字体.ttf')
+  Object.defineProperty(fontFile, 'arrayBuffer', { value: async () => new ArrayBuffer(8) })
+  try {
+    await mountSavedStudio()
+    await click('[aria-label="封面背景"] button:nth-child(' + (kind === 'image' ? 3 : 4) + ')')
+    await choose('input[accept="' + kind + '/*"]', mediaFile)
+    await choose('input[accept^=".ttf"]', fontFile)
+    const first = vi.mocked(drawCover).mock.lastCall![1]
+    expect(first.visual).toBeDefined()
+    expect(first.customFont).toBeTruthy()
+    await click('footer button')
+    expect(revoke).toHaveBeenCalledWith('blob:first')
+    expect(fonts.size).toBe(0)
+    await act(async () => studio.update(studio.track.id, t => { t.volume = 0.8 }, 'mix'))
+    await act(async () => studio.command('save'))
+    const saved = studio.project
+    expect(saved.videoCover?.mediaFile).toBe(mediaFile)
+    expect(saved.videoCover?.fontFile).toBe(fontFile)
+    expect(saved.videoCover).not.toHaveProperty('visual')
+    expect(saved.videoCover).not.toHaveProperty('customFont')
+    await act(async () => studio.command('video'))
+    expect(create).toHaveBeenLastCalledWith(mediaFile)
+    const restored = vi.mocked(drawCover).mock.lastCall![1]
+    expect(restored.visual).toBeDefined()
+    expect(restored.visual).not.toBe(first.visual)
+    expect(restored.customFont).toBe([...fonts][0].family)
+    expect(restored.customFont).not.toBe(first.customFont)
+    await click('footer .primary')
+    expect(vi.mocked(exportCover).mock.lastCall?.[2].visual).toBe(restored.visual)
+    expect(revoke).toHaveBeenCalledWith('blob:second')
+    expect(fonts.size).toBe(0)
+    expect(studio.project).toBe(saved)
+    expect(studio.dirty).toBe(false)
+  } finally { Reflect.deleteProperty(document, 'fonts') }
+})
+
+it('preserves an intentionally empty subtitle list', async () => {
+  await mountSavedStudio()
+  for (let i = 0; i < 3; i++) await click(rows + ' [aria-label="删除本屏"]')
+  await click('footer button')
+  await act(async () => studio.command('video'))
+  expect(studio.project.videoCover?.screens).toEqual([])
+  expect(document.querySelectorAll(rows)).toHaveLength(0)
 })
 
 it('plays the export mix on the audio clock, pauses, resumes and replays from the end', async () => {

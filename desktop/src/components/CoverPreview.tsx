@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { CoverPlayback } from '../audio/CoverPlayback'
 import { screenAt } from '../audio/LyricsModel'
-import { cueAt, drawCover, ratios, type Cover } from '../audio/VideoCoverExporter'
+import { cueAt, drawCover, ratios, type RenderCover } from '../audio/VideoCoverExporter'
 import { Button } from './Controls'
 
 export function coverTime(seconds: number) {
@@ -15,7 +15,7 @@ export function editingText(target: EventTarget | null) {
 }
 
 interface Props {
-  cover: Cover
+  cover: RenderCover
   player: CoverPlayback
   busy: boolean
   onScreen: (index: number) => void

@@ -2,27 +2,45 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { RATE, audible } from '../audio/TimelineModel'
 import { renderFrames } from '../audio/OfflineMixdown'
 import { SubtitleTimelineBuilder as Timeline, cueEnd, screenAt } from '../audio/LyricsModel'
-import { backgrounds, fonts, ratios, videoFormat, type Cover, type Visual } from '../audio/VideoCoverExporter'
+import { backgrounds, fonts, ratios, videoFormat, type Cover, type RenderCover, type Visual } from '../audio/VideoCoverExporter'
 import type { Studio } from '../useStudio'
 import { Button, Range, Segments, Sheet, Tooltip, timecode } from './Controls'
 import { CoverPlayback } from '../audio/CoverPlayback'
 import { CoverPreview, coverTime, editingText } from './CoverPreview'
 
+function coverEdits(initial: Cover, { visual, customFont, ...next }: RenderCover): Cover | undefined {
+  if (initial.ratio === next.ratio && initial.background === next.background && initial.font === next.font &&
+    initial.title === next.title && initial.subtitle === next.subtitle && initial.dimming === next.dimming &&
+    initial.mediaFile === next.mediaFile && initial.fontFile === next.fontFile &&
+    initial.screens.length === next.screens.length && initial.screens.every((line, i) => {
+      const other = next.screens[i]
+      return line.text === other.text && line.startSec === other.startSec && line.durationSec === other.durationSec
+    })) return
+  return next
+}
+
 export function CoverEditor({ s }: { s: Studio }) {
   const project = s.project
   const total = renderFrames(audible(project.tracks)) / RATE
   const generate = () => Timeline.autoGenerate(project.lyrics, total, project.name)
-  const [cover, set] = useState<Cover>(() => ({
+  const [initial] = useState<Cover>(() => project.videoCover ?? {
     ratio: '16:9', background: '仿黑胶', font: '行楷飞白', title: project.name, subtitle: '',
     dimming: 0.42, screens: generate()
-  }))
+  })
+  const [cover, setCover] = useState<RenderCover>(initial)
+  const latest = useRef<RenderCover>(initial)
+  const patch = (value: Partial<RenderCover>) => {
+    latest.current = { ...latest.current, ...value }
+    setCover(latest.current)
+  }
   const [player] = useState(() => new CoverPlayback(project, s.assets, total))
   const [index, setIndex] = useState(-1)
   const [audition, setAudition] = useState<number>()
   const [preparing, setPreparing] = useState(false)
   const list = useRef<HTMLDivElement>(null)
   const [error, setError] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [pending, setPending] = useState(0)
+  const loading = pending > 0
   const media = useRef<HTMLInputElement>(null)
   const fontFile = useRef<HTMLInputElement>(null)
   const face = useRef<FontFace | undefined>(undefined)
@@ -30,18 +48,30 @@ export function CoverEditor({ s }: { s: Studio }) {
   const pendingURL = useRef('')
   const custom = cover.background.startsWith('自定义')
   const video = cover.background === '自定义视频'
+  const finish = () => {
+    // Escape and native dialog cancellation can arrive before the duration
+    // field blurs. Read the edit synchronously, including that last change.
+    if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur()
+    player.stop()
+    return coverEdits(initial, latest.current)
+  }
   const close = () => {
     if (s.busy) return
-    player.stop()
+    const edits = finish()
+    if (edits) s.edit(p => { p.videoCover = edits }, 'metadata')
     s.setSheet(undefined)
   }
-  useLayoutEffect(() => () => {
-    player.onChange = undefined
-    player.stop()
-    if (url.current) URL.revokeObjectURL(url.current)
-    if (pendingURL.current) URL.revokeObjectURL(pendingURL.current)
-    if (face.current) document.fonts.delete(face.current)
-  }, [player])
+  useLayoutEffect(() => {
+    if (initial.mediaFile) void chooseMedia(initial.mediaFile)
+    if (initial.fontFile) void chooseFont(initial.fontFile)
+    return () => {
+      player.onChange = undefined
+      player.stop()
+      if (url.current) URL.revokeObjectURL(url.current)
+      if (pendingURL.current) URL.revokeObjectURL(pendingURL.current)
+      if (face.current) document.fonts.delete(face.current)
+    }
+  }, [player, initial])
   useEffect(() => {
     // Warm up the mix without opening an output device until Play.
     void player.prepare().catch(() => {}) // A play request retries and reports errors.
@@ -64,13 +94,12 @@ export function CoverEditor({ s }: { s: Studio }) {
       block: 'nearest', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
     })
   }, [index])
-  const patch = (value: Partial<Cover>) => set(prev => ({ ...prev, ...value }))
   async function chooseMedia(file: File) {
-    const src = URL.createObjectURL(file)
-    pendingURL.current = src
-    setLoading(true)
+    setPending(n => n + 1)
     setError('')
     try {
+      const src = URL.createObjectURL(file)
+      pendingURL.current = src
       let visual: Visual
       if (video) {
         const movie = document.createElement('video')
@@ -90,24 +119,24 @@ export function CoverEditor({ s }: { s: Studio }) {
       if (!media.current) return
       if (url.current) URL.revokeObjectURL(url.current)
       url.current = src
-      patch({ visual })
+      patch({ visual, mediaFile: file })
     } catch {
-      URL.revokeObjectURL(src)
+      if (pendingURL.current) URL.revokeObjectURL(pendingURL.current)
       setError('无法读取背景，请换一个本机支持的文件。')
-    } finally { pendingURL.current = ''; setLoading(false) }
+    } finally { pendingURL.current = ''; setPending(n => n - 1) }
   }
   async function chooseFont(file: File) {
-    setLoading(true)
+    setPending(n => n + 1)
+    setError('')
     try {
       const font = await new FontFace('VocalDeskCover-' + crypto.randomUUID(), await file.arrayBuffer()).load()
       if (!fontFile.current) return
       if (face.current) document.fonts.delete(face.current)
       document.fonts.add(font)
       face.current = font
-      patch({ customFont: font.family })
-      setError('')
+      patch({ customFont: font.family, fontFile: file })
     } catch { setError('无法读取字体文件。') }
-    finally { setLoading(false) }
+    finally { setPending(n => n - 1) }
   }
   const { screens } = cover
   const last = screens.at(-1)
@@ -129,10 +158,10 @@ export function CoverEditor({ s }: { s: Studio }) {
           active={cover.ratio} onChange={ratio => patch({ ratio })}/></div>
         <div className="line">封面背景<Segments label="封面背景" options={backgrounds}
           active={cover.background} onChange={background => {
-            if (background !== cover.background) { setError(''); patch({ background, visual: undefined }) }
+            if (background !== cover.background) { setError(''); patch({ background, visual: undefined, mediaFile: undefined }) }
           }}/></div>
         <div className="line">字幕字体<Segments label="字幕字体" options={Object.keys(fonts) as Cover['font'][]}
-          active={cover.font} onChange={font => patch({ font, customFont: undefined })}/></div>
+          active={cover.font} onChange={font => patch({ font, customFont: undefined, fontFile: undefined })}/></div>
         <div className="line">
           <input aria-label="标题" placeholder="标题" value={cover.title} onChange={e => {
             const title = e.target.value
@@ -156,7 +185,7 @@ export function CoverEditor({ s }: { s: Studio }) {
       </div>
       <div className="subtitles">
         <div className="line"><h3>分屏字幕 · {screens.length} 屏</h3>
-          <button onClick={() => replaceScreens(generate())}>重新生成</button>
+          <button title="按工程歌词和时间戳重新生成字幕" onClick={() => replaceScreens(generate())}>按音频自动重排</button>
           <button disabled={!screens.length} onClick={() => patch({ screens: Timeline.fitToAudio(screens, total) })}>适配音频</button>
         </div>
         <div className="cueList" ref={list}>
@@ -165,9 +194,8 @@ export function CoverEditor({ s }: { s: Studio }) {
             const adjust = (delta: number) => <button key={delta}
               disabled={delta < 0 && line.durationSec <= 0.4}
               aria-label={(delta < 0 ? '缩短' : '延长') + Math.abs(delta) + 's'}
-              onClick={() => set(prev => ({ ...prev, screens: Timeline.updateDuration(
-                prev.screens, i, prev.screens[i].durationSec + delta
-              ) }))}>{delta < 0 ? '−' : '+'}{Math.abs(delta)}s</button>
+              onClick={() => patch({ screens: Timeline.updateDuration(screens, i, line.durationSec + delta) })}
+            >{delta < 0 ? '−' : '+'}{Math.abs(delta)}s</button>
             return <div className={'cue' + (i === index ? ' chosen' : '')} key={i}
               aria-current={i === index ? 'true' : undefined}
               onClick={e => {
@@ -202,23 +230,21 @@ export function CoverEditor({ s }: { s: Studio }) {
           })}
         </div>
         <small>{screens.length ? '修改一屏时长会顺延后续字幕。视频在音频结束时停止。'
-          : '可点「重新生成」恢复字幕，或仅导出封面和混音。'}</small>
+          : '可点「按音频自动重排」恢复字幕，或仅导出封面和混音。'}</small>
         <div className="line"><span>字幕 {timecode(last ? (last.startSec + last.durationSec) * RATE : 0)}</span>
           <span>音频 {timecode(total * RATE)}</span></div>
         {screenAt(screens, total - 0.001) < screens.length - 1 && <span className="danger">有字幕超出音频长度</span>}
       </div>
     </fieldset>
     <footer>
-      <small>{preparing ? '正在准备试听混音…' : error || s.message ||
+      <small>{preparing ? '正在准备试听混音…' : error ||
+        (custom && !cover.visual && !loading ? '请重新选择本地背景' + (video ? '视频' : '图片') + '。' : '') || s.message ||
         (!format ? '没有可用的视频编码器' : '24 fps · 导出用时约等于音频时长')}</small>
       <button disabled={s.busy} onClick={close}>取消</button>
       <button className="primary" disabled={s.busy || loading || !format || (custom && !cover.visual)}
-        onMouseDown={e => { if (document.activeElement instanceof HTMLInputElement) {
-          e.preventDefault(); document.activeElement.blur()
-        } }}
         onClick={() => {
-          player.stop()
-          s.deliver('video', cover, player.mix)
+          const edits = finish()
+          s.deliver('video', { ...latest.current, edits }, player.mix)
         }}>选择位置并导出 {format?.extension.toUpperCase()}</button>
     </footer>
     <Tooltip delay={s.prefs.tooltip}/>

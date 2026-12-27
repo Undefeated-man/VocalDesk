@@ -60,7 +60,7 @@ public struct SubtitleScreen: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-public struct VideoCoverConfig: Sendable {
+public struct VideoCoverConfig: Codable, Equatable, Sendable {
     public static let dimmingRange = 0.15...0.75
     public var aspectRatio: VideoAspectRatio
     public var coverImageURL: URL?
@@ -87,6 +87,26 @@ public struct VideoCoverConfig: Sendable {
         self.fontStyle = fontStyle
         self.backgroundStyle = backgroundStyle
         self.backgroundVideoURL = backgroundVideoURL
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        // External media can be unavailable independently of the project and its subtitles.
+        func localFile(_ key: CodingKeys) -> URL? {
+            guard let url = try? values.decode(URL.self, forKey: key), url.isFileURL,
+                  url.host?.isEmpty != false, url.path.hasPrefix("/") else { return nil }
+            return url
+        }
+        try self.init(
+            aspectRatio: values.decode(VideoAspectRatio.self, forKey: .aspectRatio),
+            coverImageURL: localFile(.coverImageURL),
+            title: values.decode(String.self, forKey: .title),
+            subtitle: values.decode(String.self, forKey: .subtitle),
+            backdropDimming: values.decode(Double.self, forKey: .backdropDimming),
+            screens: values.decode([SubtitleScreen].self, forKey: .screens),
+            fontStyle: values.decode(SubtitleFontStyle.self, forKey: .fontStyle),
+            backgroundStyle: values.decode(VideoBackgroundStyle.self, forKey: .backgroundStyle),
+            backgroundVideoURL: localFile(.backgroundVideoURL))
     }
 
     private static func clamp(_ value: Double) -> Double {

@@ -15,12 +15,18 @@ export type Visual = HTMLImageElement | HTMLVideoElement
 export interface Cover {
   ratio: keyof typeof ratios
   font: keyof typeof fonts
-  customFont?: string
   background: typeof backgrounds[number]
   title: string
   subtitle: string
   dimming: number
   screens: SubtitleScreen[]
+  // Keep the original files in session history. Each editor owns its decoded
+  // elements, object URLs and registered font family for the life of the sheet.
+  mediaFile?: File
+  fontFile?: File
+}
+export interface RenderCover extends Cover {
+  customFont?: string
   visual?: Visual
 }
 export function videoFormat() {
@@ -33,7 +39,7 @@ export function videoFormat() {
 }
 
 type Scene = {
-  cover: Cover
+  cover: RenderCover
   background: ReturnType<typeof artwork>
   cue?: { text: string; font: string; brush: boolean; image: HTMLCanvasElement }
 }
@@ -50,7 +56,7 @@ export function cueAt(screens: SubtitleScreen[], t: number, duration: number) {
   return { text: screen.text, opacity: phase * phase * (3 - 2 * phase) }
 }
 
-export function drawCover(canvas: HTMLCanvasElement, cover: Cover, t: number, duration = Infinity) {
+export function drawCover(canvas: HTMLCanvasElement, cover: RenderCover, t: number, duration = Infinity) {
   const g = canvas.getContext('2d')!
   const [w, h] = ratios[cover.ratio]
   let scene = scenes.get(canvas)
@@ -95,7 +101,7 @@ export function drawCover(canvas: HTMLCanvasElement, cover: Cover, t: number, du
   g.restore()
 }
 
-export async function exportCover(project: Project, assets: Assets, cover: Cover, mimeType: string, progress: Progress,
+export async function exportCover(project: Project, assets: Assets, cover: RenderCover, mimeType: string, progress: Progress,
   previewMix?: Promise<AudioBuffer>) {
   const mix = await (previewMix ?? fusionMix(project, assets, f => progress(f * 0.15, '正在渲染混音')))
   progress(0.15, '正在准备封面')

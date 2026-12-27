@@ -1,4 +1,5 @@
 import { RATE, createProject, type Assets, type Project } from './TimelineModel'
+import { backgrounds, fonts, ratios } from './VideoCoverExporter'
 import { presetNames } from './VocalFX'
 
 const blockFrames = 262144
@@ -22,6 +23,19 @@ function shape(input: unknown, template: unknown): boolean {
 export function validateManifest({ project: p, sources, sampleRate }: Manifest) {
   requireValid(sampleRate === RATE && shape(p, createProject()) && p.tracks.length && Array.isArray(sources))
   requireValid(p.bpm >= 40 && p.bpm <= 240 && [0, 1, 2].includes(p.countInBars) && p.clickVolume >= 0 && p.clickVolume <= 1)
+  const cover = p.videoCover
+  if (cover !== undefined) {
+    requireValid(cover && typeof cover.ratio === 'string' && Object.hasOwn(ratios, cover.ratio) &&
+      typeof cover.font === 'string' && Object.hasOwn(fonts, cover.font) && backgrounds.includes(cover.background) &&
+      typeof cover.title === 'string' && typeof cover.subtitle === 'string' &&
+      Number.isFinite(cover.dimming) && cover.dimming >= 0.15 && cover.dimming <= 0.75 && Array.isArray(cover.screens))
+    let previous = 0
+    for (const line of cover.screens) {
+      requireValid(line && typeof line.text === 'string' && Number.isFinite(line.startSec) && line.startSec >= previous &&
+        Number.isFinite(line.durationSec) && line.durationSec >= 0 && Number.isFinite(line.startSec + line.durationSec))
+      previous = line.startSec
+    }
+  }
   const ids = new Set<string>()
   const unique = (id: string) => {
     requireValid(typeof id === 'string' && id && !ids.has(id))
@@ -52,13 +66,21 @@ export function validateManifest({ project: p, sources, sampleRate }: Manifest) 
   }
 }
 
+// Whitelist portable settings in both directions. Local files never cross the
+// project bridge, and a JSON object cannot masquerade as a selected File.
+function portableProject(project: Project): Project {
+  if (!project.videoCover) return project
+  const { ratio, font, background, title, subtitle, dimming, screens } = project.videoCover
+  return { ...project, videoCover: { ratio, font, background, title, subtitle, dimming, screens } }
+}
+
 export async function saveProject(project: Project, assets: Assets, copy: boolean, progress: (n: number) => void) {
   const ids = new Set(project.tracks.flatMap(t => t.clips.map(c => c.sourceID)))
   const sources = Array.from(ids, id => {
     const audio = assets.get(id)!
     return { id, length: audio.length, channels: audio.numberOfChannels }
   })
-  const manifest = { project, sources, sampleRate: RATE }
+  const manifest = { project: portableProject(project), sources, sampleRate: RATE }
   validateManifest(manifest)
   if (!await window.desk.beginSave(project.name, JSON.stringify(manifest), copy)) return false
   let complete = false
@@ -110,6 +132,6 @@ export async function openProject(ctx: BaseAudioContext, progress: (n: number) =
     }
     requireValid(await window.desk.readAudio() === null)
     complete = true
-    return { project: manifest.project, assets }
+    return { project: portableProject(manifest.project), assets }
   } finally { await window.desk.finishProject(complete) }
 }

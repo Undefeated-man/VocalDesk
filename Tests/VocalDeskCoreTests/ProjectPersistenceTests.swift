@@ -12,6 +12,32 @@ import VocalDeskCore
     #expect(project.sampleRate == 48_000 && project.timeSignatureNumerator == 4)
 }
 
+@Test func legacyProjectDecodesWithoutVideoCover() throws {
+    let legacy = Data(#"{"sampleRate":48000,"bpm":120,"tracks":[],"assets":[]}"#.utf8)
+    let project = try JSONDecoder().decode(Project.self, from: legacy)
+    #expect(project.videoCover == nil)
+}
+
+@Test func videoCoverRoundTripsInProjectPackage() throws {
+    try withAudioFolder { folder in
+        let package = folder.appendingPathComponent("夜航.vocaldesk")
+        let image = folder.appendingPathComponent("封面 #1.png")
+        let video = folder.appendingPathComponent("夜景 01.mov")
+        let config = VideoCoverConfig(
+            aspectRatio: .portrait9x16, coverImageURL: image, title: "夜航", subtitle: "演唱者",
+            backdropDimming: 0.635, screens: [
+                SubtitleScreen(text: "改过的第一句", startSec: 1.012345, durationSec: 3.16875),
+                SubtitleScreen(text: "第二句\n换行", startSec: 5.75, durationSec: 1.9375)
+            ], fontStyle: .kaiti, backgroundStyle: .customVideo, backgroundVideoURL: video)
+        let store = ProjectPersistence()
+        try store.save(Project(videoCover: config), to: package)
+        let loaded = try store.load(from: package)
+        // Media are external references. Availability is checked when the editor opens.
+        #expect(loaded.project.videoCover == config)
+        #expect(loaded.warnings.isEmpty)
+    }
+}
+
 @MainActor @Test func packageRoundTripAndMissingAudio() throws {
     try withAudioFolder { folder in
         let package = folder.appendingPathComponent("我的录音.vocaldesk")

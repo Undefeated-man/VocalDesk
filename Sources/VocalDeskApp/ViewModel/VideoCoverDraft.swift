@@ -7,6 +7,7 @@ import VocalDeskCore
 @MainActor @Observable
 final class VideoCoverDraft {
     let snapshot: RenderSnapshot
+    let initialConfig: VideoCoverConfig
     var config: VideoCoverConfig {
         didSet {
             refreshAudition()
@@ -35,9 +36,13 @@ final class VideoCoverDraft {
     @ObservationIgnored private(set) var mix: VideoCoverExporter.Mix?
     @ObservationIgnored private var preparation: Task<Void, Never>?
 
-    init(snapshot: RenderSnapshot, config: VideoCoverConfig, player: (any CoverPreviewPlayer)? = nil) {
+    init(snapshot: RenderSnapshot, config: VideoCoverConfig, cover: CGImage? = nil,
+         videoThumbnail: CGImage? = nil, player: (any CoverPreviewPlayer)? = nil) {
         self.snapshot = snapshot
+        self.initialConfig = config
         self.config = config
+        self.cover = cover
+        self.videoThumbnail = videoThumbnail
         self.player = player
         audioDuration = Double(snapshot.endFrame) / Project.renderSampleRate
         selectedID = config.screens.first?.id

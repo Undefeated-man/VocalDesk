@@ -5,7 +5,7 @@ import {
   duplicateClip, alignToZero, deleteClip, type Assets, type Project, type Track
 } from './audio/TimelineModel'
 import { bounce, encodeWav, exportStems, fusionMix, renderFrames, type Progress } from './audio/OfflineMixdown'
-import { exportCover, videoFormat, type Cover } from './audio/VideoCoverExporter'
+import { exportCover, videoFormat, type Cover, type RenderCover } from './audio/VideoCoverExporter'
 import { openProject, saveProject } from './audio/ProjectFile'
 import { preset, type Preset } from './audio/VocalFX'
 import { decodeFile } from './audio/Import'
@@ -117,7 +117,10 @@ export function useStudio() {
     }
   }
   function commit(fn: (draft: Project) => void, kind: EditType = 'timeline') {
-    const p = structuredClone(stack.current.current)
+    // Local media are immutable and shared across edits. Subtitle rows are editable.
+    const { videoCover, ...rest } = stack.current.current
+    const p: Project = structuredClone(rest)
+    if (videoCover) p.videoCover = { ...videoCover, screens: videoCover.screens.map(line => ({ ...line })) }
     fn(p)
     stack.current.push(p, gesture.current && changed.current)
     changed.current = true
@@ -309,7 +312,7 @@ export function useStudio() {
     if (mode === 'play') stop(false)
     setSheet('calibration')
   }
-  function deliver(format: 'mix' | 'stems' | 'video', cover?: Cover, previewMix?: Promise<AudioBuffer>) {
+  function deliver(format: 'mix' | 'stems' | 'video', cover?: RenderCover & { edits?: Cover }, previewMix?: Promise<AudioBuffer>) {
     if (disabled) return
     void task(async () => {
       if (engine.mode) await halt()
@@ -342,6 +345,7 @@ export function useStudio() {
         }
         success = true
       } finally { fileSizeBytes = await window.desk.endExport(success) }
+      if (cover?.edits) commit(p => { p.videoCover = cover.edits }, 'metadata')
       setSheet(undefined)
       setExportProgress({ ...session, phase: 'completed', fraction: 1, finishedAt: Date.now(), fileSizeBytes })
       setMessage('已导出 ' + destination.fileName)

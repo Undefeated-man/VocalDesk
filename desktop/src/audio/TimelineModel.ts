@@ -1,4 +1,5 @@
 import { emptyLyrics, type LyricsDocument } from './LyricsModel'
+import type { Cover } from './VideoCoverExporter'
 import { preset, type VocalFX } from './VocalFX'
 
 export const RATE = 48_000
@@ -33,6 +34,7 @@ export interface Project {
   clickVolume: number
   tracks: Track[]
   lyrics: LyricsDocument
+  videoCover?: Cover
 }
 export function createTrack(name: string, role: Track['role'], armed = false): Track {
   return { id: crypto.randomUUID(), name, role, armed, muted: false, solo: false, volume: 1,

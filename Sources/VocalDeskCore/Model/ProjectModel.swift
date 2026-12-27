@@ -21,11 +21,13 @@ public struct Project: Codable, Equatable, Sendable {
     public var tracks: [Track]
     public var assets: [AudioSourceAsset]
     public var lyrics: LyricsDocument?
+    public var videoCover: VideoCoverConfig?
 
     public init(
         bpm: Double = 120, timeSignatureNumerator: Int = 4,
         isMetronomeEnabled: Bool = false, metronomeVolume: Float = 0.7, countInBars: Int = 0,
-        tracks: [Track] = [], assets: [AudioSourceAsset] = [], lyrics: LyricsDocument? = nil
+        tracks: [Track] = [], assets: [AudioSourceAsset] = [], lyrics: LyricsDocument? = nil,
+        videoCover: VideoCoverConfig? = nil
     ) {
         self.sampleRate = Self.renderSampleRate
         self.bpm = min(240, max(40, bpm))
@@ -36,6 +38,7 @@ public struct Project: Codable, Equatable, Sendable {
         self.tracks = tracks
         self.assets = assets
         self.lyrics = lyrics
+        self.videoCover = videoCover
     }
 
     public init(from decoder: Decoder) throws {
@@ -51,7 +54,8 @@ public struct Project: Codable, Equatable, Sendable {
             countInBars: values.decodeIfPresent(Int.self, forKey: .countInBars) ?? 0,
             tracks: values.decode([Track].self, forKey: .tracks),
             assets: values.decode([AudioSourceAsset].self, forKey: .assets),
-            lyrics: values.decodeIfPresent(LyricsDocument.self, forKey: .lyrics))
+            lyrics: values.decodeIfPresent(LyricsDocument.self, forKey: .lyrics),
+            videoCover: values.decodeIfPresent(VideoCoverConfig.self, forKey: .videoCover))
     }
 
     public static func makeDefaultVocalStudio() -> Project {

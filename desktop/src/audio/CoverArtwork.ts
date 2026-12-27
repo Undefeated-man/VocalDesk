@@ -1,4 +1,4 @@
-import type { Cover, Visual } from './VideoCoverExporter'
+import type { RenderCover, Visual } from './VideoCoverExporter'
 
 type Painter = CanvasRenderingContext2D
 function layer(w: number, h: number) {
@@ -73,7 +73,7 @@ function tonearm(g: Painter, r: number) {
 }
 
 // Keep the deck, grooves and stylus still. Only the reflection and label turn.
-function vinyl(w: number, h: number, cover: Cover) {
+function vinyl(w: number, h: number, cover: RenderCover) {
   const x = w / 2, y = h * (h > w ? 0.433 : 0.427)
   const r = Math.floor(Math.min(w * 0.317, h * 0.276))
   const deck = layer(w, h), face = layer(2 * r, 2 * r), arm = layer(w, h)
@@ -194,7 +194,7 @@ function flow(w: number, h: number) {
   }
 }
 
-export function artwork(w: number, h: number, cover: Cover) {
+export function artwork(w: number, h: number, cover: RenderCover) {
   if (cover.background === '仿黑胶') return vinyl(w, h, cover)
   if (cover.background === '流光律动') return flow(w, h)
   const base = layer(w, h)
